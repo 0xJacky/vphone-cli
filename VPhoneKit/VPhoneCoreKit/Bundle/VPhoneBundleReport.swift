@@ -12,6 +12,10 @@ public struct VPhoneBundleReport: Codable, Equatable, Sendable {
     /// `false` when the last `cfw install` did not finish; `nil` when unknown.
     public let customFirmwareInstalled: Bool?
     public let udid: String?
+    /// The ECID in `config.plist`, 16 hexadecimal digits, or nil before the
+    /// first start. Unlike `udid`, which a start predicts, it is there as soon
+    /// as a machine that keeps its identity was made.
+    public let ecid: String?
     /// Whether vphone-hv unlocks the guest each time it starts. Always
     /// present, so a client can tell a bundle that knows the setting from one
     /// that does not.
@@ -54,6 +58,8 @@ public struct VPhoneBundleReport: Codable, Equatable, Sendable {
         restoreInfo = VPhoneRestoreInfo.load(fromBundle: bundle)
         customFirmwareInstalled = VPhoneRestoreInfo.customFirmwareInstalled(inBundle: bundle)
         udid = VPhoneRestoreOperations.resolveUDID(bundle: bundle)
+        ecid = VPhoneMachineIdentity.ecid(from: bundle.manifest.machineIdentifier)
+            .flatMap { $0 == 0 ? nil : String(format: "%016llX", $0) }
         unlocksAtStartup = bundle.manifest.unlocksScreenAtStartup
         let source = VPhoneMachineTemplates.readSource(inBundle: bundle.url)
         // A machine lives directly in its library's root.

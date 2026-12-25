@@ -85,7 +85,7 @@ vphone-cli vm create phone1 \
   --nbd-timeout 120 --disk-epoch "$epoch" --skip-first-boot
 ```
 
-The command writes `MachineState/identity.plist` first and keeps the guest's NVRAM. It refuses a `config.plist` without an ECID or a MAC address, and a `MachineState` that already records another device. If it records the same device, the command goes on. `--identity-from-manifest` and `--keep-identity` exclude each other: the first takes the identity from `config.plist`, the second from `MachineState`.
+The command writes `MachineState/identity.plist` first and keeps the guest's NVRAM. Compare `ecid` and `network.macAddress` in `vm info --json` of both machines before the first start. It refuses a `config.plist` without an ECID or a MAC address, and a `MachineState` that already records another device. If it records the same device, the command goes on. `--identity-from-manifest` and `--keep-identity` exclude each other: the first takes the identity from `config.plist`, the second from `MachineState`.
 
 A fixed IP address, port forwards and an mDNS name are not taken over; set them again with `vm config`. Never start the old machine again beside the new one: both are the same device.
 

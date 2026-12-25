@@ -85,7 +85,7 @@ vphone-cli vm create phone1 \
   --nbd-timeout 120 --disk-epoch "$epoch" --skip-first-boot
 ```
 
-このコマンドは最初に `MachineState/identity.plist` を書き込み、ゲストの NVRAM を維持します。`config.plist` に ECID または MAC アドレスがない場合や、`MachineState` に別のデバイスが記録されている場合は拒否します。同じデバイスが記録されていれば、そのまま続行します。`--identity-from-manifest` と `--keep-identity` は同時に使えません。前者は `config.plist` から、後者は `MachineState` から識別情報を取ります。
+このコマンドは最初に `MachineState/identity.plist` を書き込み、ゲストの NVRAM を維持します。初回起動の前に、両方のマシンの `vm info --json` で `ecid` と `network.macAddress` を比べてください。`config.plist` に ECID または MAC アドレスがない場合や、`MachineState` に別のデバイスが記録されている場合は拒否します。同じデバイスが記録されていれば、そのまま続行します。`--identity-from-manifest` と `--keep-identity` は同時に使えません。前者は `config.plist` から、後者は `MachineState` から識別情報を取ります。
 
 固定 IP アドレス、ポート転送、mDNS 名は引き継がれません。`vm config` で設定し直してください。元のマシンと新しいマシンは同じデバイスなので、元のマシンは二度と起動しないでください。
 

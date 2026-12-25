@@ -85,7 +85,7 @@ vphone-cli vm create phone1 \
   --nbd-timeout 120 --disk-epoch "$epoch" --skip-first-boot
 ```
 
-이 명령은 먼저 `MachineState/identity.plist`를 쓰고 게스트의 NVRAM을 유지합니다. `config.plist`에 ECID나 MAC 주소가 없거나 `MachineState`에 다른 기기가 기록되어 있으면 거부합니다. 같은 기기가 기록되어 있으면 계속 진행합니다. `--identity-from-manifest`와 `--keep-identity`는 함께 쓸 수 없습니다. 앞의 것은 `config.plist`에서, 뒤의 것은 `MachineState`에서 식별 정보를 가져옵니다.
+이 명령은 먼저 `MachineState/identity.plist`를 쓰고 게스트의 NVRAM을 유지합니다. 처음 시작하기 전에 두 머신의 `vm info --json`에서 `ecid`와 `network.macAddress`를 비교하세요. `config.plist`에 ECID나 MAC 주소가 없거나 `MachineState`에 다른 기기가 기록되어 있으면 거부합니다. 같은 기기가 기록되어 있으면 계속 진행합니다. `--identity-from-manifest`와 `--keep-identity`는 함께 쓸 수 없습니다. 앞의 것은 `config.plist`에서, 뒤의 것은 `MachineState`에서 식별 정보를 가져옵니다.
 
 고정 IP 주소, 포트 포워딩, mDNS 이름은 이어지지 않으므로 `vm config`로 다시 설정하세요. 원래 머신과 새 머신은 같은 기기이므로 원래 머신을 다시 시작하지 마세요.
 

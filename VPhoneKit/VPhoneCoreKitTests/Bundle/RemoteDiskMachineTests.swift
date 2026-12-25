@@ -238,6 +238,7 @@ struct RemoteDiskMachineTests {
         let fixture = try Fixture()
         let created = try fixture.create().bundle
         #expect(!exists(identityFile(fixture)))
+        #expect(VPhoneBundleReport(bundle: created).ecid == nil)
         let settled = try VPhoneMachineIdentity.settle(created)
         let identity = Identity(settled)
         #expect(identity.ecid ?? 0 != 0)
@@ -329,6 +330,7 @@ struct RemoteDiskMachineTests {
         let created = try fixture.create(identity: .fromManifest)
         #expect(created.recordedIdentity)
         #expect(created.bundle.manifest.machineIdentifier == identifier)
+        #expect(VPhoneBundleReport(bundle: created.bundle).ecid == "0000000000000007")
         #expect(created.bundle.manifest.networkConfig.macAddress == "02:00:00:00:00:05")
         #expect(try Data(contentsOf: nvram) == saved)
         #expect(try Data(contentsOf: fixture.manifest) == own)

@@ -85,7 +85,7 @@ vphone-cli vm create phone1 \
   --nbd-timeout 120 --disk-epoch "$epoch" --skip-first-boot
 ```
 
-命令会先写入 `MachineState/identity.plist`，并保留客户机的 NVRAM。`config.plist` 缺少 ECID 或 MAC 地址，或者 `MachineState` 已经记录了另一台设备时，命令会拒绝执行。如果记录的是同一台设备，则继续执行。`--identity-from-manifest` 与 `--keep-identity` 不能同时使用：前者从 `config.plist` 取身份，后者从 `MachineState` 取。
+命令会先写入 `MachineState/identity.plist`，并保留客户机的 NVRAM。首次启动前，请比较两台虚拟机 `vm info --json` 中的 `ecid` 和 `network.macAddress`。`config.plist` 缺少 ECID 或 MAC 地址，或者 `MachineState` 已经记录了另一台设备时，命令会拒绝执行。如果记录的是同一台设备，则继续执行。`--identity-from-manifest` 与 `--keep-identity` 不能同时使用：前者从 `config.plist` 取身份，后者从 `MachineState` 取。
 
 固定 IP 地址、端口转发和 mDNS 名称不会沿用，请用 `vm config` 重新设置。不要再启动原来的虚拟机，它与新虚拟机是同一台设备。
 
