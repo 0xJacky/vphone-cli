@@ -48,7 +48,10 @@ struct VPhoneVirtualMachineCreateCommand: ParsableCommand {
 
         The first start makes a new identity (ECID and MAC address) and records it in \
         MachineState/identity.plist. To move a VM to another Mac, make it there around the same \
-        MachineState with --keep-identity. Without that option an existing record is removed.
+        MachineState with --keep-identity. To move a VM that has a disk image onto a remote disk, \
+        copy its disk and state there and name its own config.plist with --from-manifest \
+        --identity-from-manifest: its ECID and MAC address are recorded in MachineState first. \
+        Without either option an existing record is removed.
         """,
     )
 
@@ -360,11 +363,15 @@ struct VPhoneRemoteDiskCreateOptions: ParsableArguments {
     @OptionGroup var attachment: VPhoneRemoteDiskAttachmentOptions
     @Flag(help: "With --remote-disk: be the device recorded in MachineState/identity.plist, not a new one")
     var keepIdentity = false
+    @Flag(help: ArgumentHelp(
+        "With --remote-disk: be the device whose own config.plist --from-manifest names, and record it in MachineState/identity.plist. Refused when that file has no ECID or MAC address, or when another device is recorded. Not with --keep-identity",
+    ))
+    var identityFromManifest = false
     @Flag(name: .customLong("json"), help: "With --remote-disk: print the new VM as JSON")
     var json = false
 
     var isUsed: Bool {
-        remoteDisk != nil || fromManifest != nil || attachment.isUsed || keepIdentity || json
+        remoteDisk != nil || fromManifest != nil || attachment.isUsed || keepIdentity || identityFromManifest || json
     }
 }
 
@@ -409,6 +416,9 @@ extension VPhoneVirtualMachineCreateCommand {
         guard excluded.isEmpty else {
             throw ValidationError("\(excluded.joined(separator: ", ")) cannot be used with --remote-disk: the guest on it is already installed.")
         }
+        guard !(remote.keepIdentity && remote.identityFromManifest) else {
+            throw ValidationError("--keep-identity takes the identity from MachineState, --identity-from-manifest from config.plist. Use one of them.")
+        }
         do {
             try remoteDiskMachine().validate()
         } catch let error as VPhoneRemoteDiskError {
@@ -431,7 +441,7 @@ extension VPhoneVirtualMachineCreateCommand {
                 cacheMegabytes: remote.attachment.diskCacheMb,
             ),
             manifestSource: URL(fileURLWithPath: (manifest as NSString).expandingTildeInPath),
-            keepsIdentity: remote.keepIdentity,
+            identity: remote.identityFromManifest ? .fromManifest : remote.keepIdentity ? .recorded : .new,
         )
     }
 
@@ -452,7 +462,7 @@ extension VPhoneVirtualMachineCreateCommand {
                 hardwareBluetooth: hardwareBluetooth ? true : nil,
             )
         } catch {
-            try? VPhoneBundleOperations.undoCreateOnRemoteDisk(named: name, in: library)
+            try? VPhoneBundleOperations.undoCreateOnRemoteDisk(named: name, in: library, recordedIdentity: created.recordedIdentity)
             throw error
         }
         if !created.missingRecords.isEmpty {
@@ -473,7 +483,7 @@ extension VPhoneVirtualMachineCreateCommand {
         report["boot_rom"] = bundle.manifest.romImages?.avpBooter ?? ""
         report["sep_rom"] = bundle.manifest.romImages?.avpSEPBooter ?? ""
         report["device"] = bundle.manifest.guestDevice.productType
-        report["identity_kept"] = remote.keepIdentity
+        report["identity_kept"] = remote.keepIdentity || remote.identityFromManifest
         report["missing_records"] = created.missingRecords
         try VPhoneVirtualMachineStorageCommand.printJSON(report)
     }

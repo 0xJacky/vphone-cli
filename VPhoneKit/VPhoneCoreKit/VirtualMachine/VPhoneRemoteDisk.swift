@@ -211,6 +211,8 @@ public enum VPhoneRemoteDiskError: Error, Equatable, CustomStringConvertible, Lo
     case mountedState(machine: String, path: String, operation: String)
     case missingIdentity(path: String)
     case malformedIdentity(path: String)
+    case manifestWithoutIdentity(path: String, missing: String)
+    case manifestIdentityMismatch(manifest: String, path: String)
     case identityMismatch(machine: String, path: String)
     case fixedIdentity(machine: String)
 
@@ -250,6 +252,10 @@ public enum VPhoneRemoteDiskError: Error, Equatable, CustomStringConvertible, Lo
             "\(path) does not exist, so there is no identity to keep. The machine never started; make it without --keep-identity."
         case let .malformedIdentity(path):
             "\(path) is not a usable identity record. Restore it from a backup. Without it the machine would become another device."
+        case let .manifestWithoutIdentity(path, missing):
+            "\(path) has no usable \(missing), so there is no identity to take from it. Name the config.plist of the machine itself, after it has started at least once."
+        case let .manifestIdentityMismatch(manifest, path):
+            "\(manifest) and \(path) name different machines. Nothing was changed. Mount the state that belongs to the machine, or use --keep-identity to be the one the state belongs to."
         case let .identityMismatch(machine, path):
             "\(machine)'s config.plist and \(path) name different machines, so it was not started. Mount the state that belongs to \(machine), or make the machine again around this state with `vphone-cli vm create --remote-disk … --keep-identity`."
         case let .fixedIdentity(machine):

@@ -79,6 +79,14 @@ unreadable record, which is never treated as a missing one. `vm create` without
 `--keep-identity` moves an old record aside before `config.plist` exists, so
 that no interruption leaves a new machine that would adopt it.
 
+A machine that ran on a disk image has its identity only in its own
+`config.plist`. `vm create --identity-from-manifest` takes both values from the
+file `--from-manifest` names, writes the record before the new `config.plist`,
+and goes on as `--keep-identity` does, so `nvram.bin` keeps its variables too.
+Neither value is made up: a manifest without a usable one is refused. A record
+that names the same device is kept as it is, so the command can be repeated; one
+that names another is refused. A failed creation removes a record it wrote.
+
 ## Stopping
 
 A guest that powers itself off used to end `vphone-hv` with `exit` from the

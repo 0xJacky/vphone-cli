@@ -74,6 +74,21 @@ vphone-cli vm storage phone1 --disk nbd://192.0.2.11/phone1 --nbd-timeout 120 --
 > [!WARNING]
 > 不要在两台 Mac 上同时运行同一台虚拟机。vphone 无法得知另一台 Mac 的情况。
 
+## 把使用磁盘镜像的虚拟机移过来
+
+使用 `Disk.img` 的虚拟机，ECID 和 MAC 地址保存在它自己的 `config.plist` 里。要让它以同一台设备的身份改用远程磁盘，先停止虚拟机，把 `Disk.img` 复制到卷上，再用虚拟机文件夹（而不是模板文件夹）里的文件准备 `MachineState/`：`SEPStorage`、`nvram.bin`、`hv-fw/` 以及上表中的记录文件。然后用虚拟机自己的 `config.plist` 和 `--identity-from-manifest` 运行 `vm create`：
+
+```sh
+vphone-cli vm create phone1 \
+  --remote-disk nbd://192.0.2.10:10809/phone1 \
+  --from-manifest phone1-config.plist --identity-from-manifest \
+  --nbd-timeout 120 --disk-epoch "$epoch" --skip-first-boot
+```
+
+命令会先写入 `MachineState/identity.plist`，并保留客户机的 NVRAM。`config.plist` 缺少 ECID 或 MAC 地址，或者 `MachineState` 已经记录了另一台设备时，命令会拒绝执行。如果记录的是同一台设备，则继续执行。`--identity-from-manifest` 与 `--keep-identity` 不能同时使用：前者从 `config.plist` 取身份，后者从 `MachineState` 取。
+
+固定 IP 地址、端口转发和 mDNS 名称不会沿用，请用 `vm config` 重新设置。不要再启动原来的虚拟机，它与新虚拟机是同一台设备。
+
 ## 删除
 
 `vm delete` 会删除虚拟机的文件夹和缓存，不会联系服务器。如果 `MachineState` 是挂载的卷，它会拒绝执行且不做任何更改，请先卸载。此时 `vm rename` 也会拒绝。

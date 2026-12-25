@@ -74,6 +74,21 @@ vphone-cli vm storage phone1 --disk nbd://192.0.2.11/phone1 --nbd-timeout 120 --
 > [!WARNING]
 > 한 머신을 두 Mac에서 동시에 실행하지 마세요. vphone은 다른 Mac의 상황을 알 수 없습니다.
 
+## 디스크 이미지를 쓰던 머신 옮기기
+
+`Disk.img`로 실행하던 머신의 ECID와 MAC 주소는 그 머신의 `config.plist`에 있습니다. 같은 기기로 원격 디스크에서 실행하려면 머신을 중지하고 `Disk.img`를 볼륨에 복사한 다음, 템플릿이 아니라 머신 폴더의 파일로 `MachineState/`를 준비합니다. `SEPStorage`, `nvram.bin`, `hv-fw/`와 위 표의 기록 파일이 필요합니다. 그런 다음 머신 자신의 `config.plist`와 `--identity-from-manifest`로 `vm create`를 실행합니다:
+
+```sh
+vphone-cli vm create phone1 \
+  --remote-disk nbd://192.0.2.10:10809/phone1 \
+  --from-manifest phone1-config.plist --identity-from-manifest \
+  --nbd-timeout 120 --disk-epoch "$epoch" --skip-first-boot
+```
+
+이 명령은 먼저 `MachineState/identity.plist`를 쓰고 게스트의 NVRAM을 유지합니다. `config.plist`에 ECID나 MAC 주소가 없거나 `MachineState`에 다른 기기가 기록되어 있으면 거부합니다. 같은 기기가 기록되어 있으면 계속 진행합니다. `--identity-from-manifest`와 `--keep-identity`는 함께 쓸 수 없습니다. 앞의 것은 `config.plist`에서, 뒤의 것은 `MachineState`에서 식별 정보를 가져옵니다.
+
+고정 IP 주소, 포트 포워딩, mDNS 이름은 이어지지 않으므로 `vm config`로 다시 설정하세요. 원래 머신과 새 머신은 같은 기기이므로 원래 머신을 다시 시작하지 마세요.
+
 ## 삭제
 
 `vm delete`는 머신의 폴더와 캐시를 삭제하며 서버에는 연결하지 않습니다. `MachineState`가 마운트된 볼륨이면 아무것도 바꾸지 않고 거부하므로 먼저 마운트를 해제하세요. 이때 `vm rename`도 거부합니다.

@@ -78,17 +78,17 @@ struct RemoteDiskMachineTests {
         }
 
         @discardableResult
-        func create(epoch: String? = nil, cacheMegabytes: Int? = nil, keepsIdentity: Bool = false) throws -> (bundle: VPhoneBundle, missingRecords: [String]) {
+        func create(epoch: String? = nil, cacheMegabytes: Int? = nil, identity: VPhoneRemoteDiskMachine.Identity = .new, resources: VPhoneResources? = nil) throws -> (bundle: VPhoneBundle, missingRecords: [String], recordedIdentity: Bool) {
             try VPhoneBundleOperations.createOnRemoteDisk(
                 .init(
                     name: "vm-1",
                     disk: RemoteDiskMachineTests.url,
                     options: .init(reconnectTimeoutSeconds: 90, epoch: epoch, cacheMegabytes: cacheMegabytes),
                     manifestSource: manifest,
-                    keepsIdentity: keepsIdentity,
+                    identity: identity,
                 ),
                 in: library,
-                resources: resources,
+                resources: resources ?? self.resources,
             )
         }
 
@@ -259,7 +259,7 @@ struct RemoteDiskMachineTests {
         let saved = NVRAMFixture.file(first: "a=1", second: "a=2")
         try saved.write(to: nvram)
         try fixture.moveToAnotherMac()
-        let moved = try fixture.create(keepsIdentity: true).bundle
+        let moved = try fixture.create(identity: .recorded).bundle
         #expect(Identity(moved) == identity)
         #expect(try Data(contentsOf: nvram) == saved)
         #expect(moved.manifest.networkConfig.portForwards == nil)
@@ -278,7 +278,7 @@ struct RemoteDiskMachineTests {
         let fixture = try Fixture()
         let file = identityFile(fixture)
         func refusal() -> VPhoneRemoteDiskError? {
-            #expect(throws: VPhoneRemoteDiskError.self) { try fixture.create(keepsIdentity: true) }
+            #expect(throws: VPhoneRemoteDiskError.self) { try fixture.create(identity: .recorded) }
         }
         try FileManager.default.removeItem(at: file)
         #expect(refusal() == .missingIdentity(path: file.path))
@@ -305,7 +305,100 @@ struct RemoteDiskMachineTests {
 
         try FileManager.default.removeItem(at: file)
         #expect((good as NSDictionary).write(to: file, atomically: true))
-        #expect(try Identity(fixture.create(keepsIdentity: true).bundle).ecid == 7)
+        #expect(try Identity(fixture.create(identity: .recorded).bundle).ecid == 7)
+    }
+
+    /// The manifest of a machine that ran on its own disk image.
+    private func writeOwnManifest(_ fixture: Fixture, ecid: UInt64? = 7, mac: String = "02:00:00:00:00:05") throws -> Data {
+        let manifest = try VPhoneVirtualMachineManifest.load(from: fixture.manifest)
+        let identifier = try ecid.map(VPhoneMachineIdentity.machineIdentifier) ?? Data()
+        try manifest.updating(machineIdentifier: identifier, networkConfig: manifest.networkConfig.with(macAddress: mac))
+            .write(to: fixture.manifest)
+        return identifier
+    }
+
+    @Test func `a machine that had a disk image stays the same device`() throws {
+        let fixture = try Fixture()
+        try FileManager.default.removeItem(at: identityFile(fixture))
+        let identifier = try writeOwnManifest(fixture)
+        let own = try Data(contentsOf: fixture.manifest)
+        let nvram = fixture.state.appendingPathComponent("nvram.bin")
+        let saved = NVRAMFixture.file(first: "a=1", second: "a=2")
+        try saved.write(to: nvram)
+
+        let created = try fixture.create(identity: .fromManifest)
+        #expect(created.recordedIdentity)
+        #expect(created.bundle.manifest.machineIdentifier == identifier)
+        #expect(created.bundle.manifest.networkConfig.macAddress == "02:00:00:00:00:05")
+        #expect(try Data(contentsOf: nvram) == saved)
+        #expect(try Data(contentsOf: fixture.manifest) == own)
+        let record = try #require(try VPhoneMachineIdentity.load(in: fixture.folder))
+        #expect(record.machineIdentifier == identifier)
+        #expect(record.macAddress == "02:00:00:00:00:05")
+        #expect(try Identity(VPhoneMachineIdentity.settle(created.bundle)) == Identity(created.bundle))
+
+        // Again around the same state, the way a retry does, and then moved.
+        let before = try inode(identityFile(fixture))
+        try fixture.moveToAnotherMac()
+        let again = try fixture.create(identity: .fromManifest)
+        #expect(!again.recordedIdentity)
+        #expect(try inode(identityFile(fixture)) == before)
+        #expect(Identity(again.bundle) == Identity(created.bundle))
+        try fixture.moveToAnotherMac()
+        #expect(try Identity(fixture.create(identity: .recorded).bundle) == Identity(created.bundle))
+    }
+
+    @Test func `a manifest without a whole identity is refused`() throws {
+        let fixture = try Fixture()
+        try FileManager.default.removeItem(at: identityFile(fixture))
+        for (ecid, mac) in [(nil, "02:00:00:00:00:05"), (0, "02:00:00:00:00:05"), (7, ""), (7, "01:00:00:00:00:05")] as [(UInt64?, String)] {
+            _ = try writeOwnManifest(fixture, ecid: ecid, mac: mac)
+            let missing = mac == "02:00:00:00:00:05" ? "ECID (machineIdentifier)" : "MAC address (networkConfig.macAddress)"
+            #expect(throws: VPhoneRemoteDiskError.manifestWithoutIdentity(path: fixture.manifest.path, missing: missing)) {
+                try fixture.create(identity: .fromManifest)
+            }
+            #expect(!exists(identityFile(fixture)))
+            #expect(try fixture.entries(fixture.folder) == ["MachineState"])
+        }
+    }
+
+    @Test func `a manifest does not replace another recorded identity`() throws {
+        let fixture = try Fixture()
+        let file = identityFile(fixture)
+        _ = try writeOwnManifest(fixture)
+        #expect(throws: VPhoneRemoteDiskError.malformedIdentity(path: file.path)) { try fixture.create(identity: .fromManifest) }
+
+        for (ecid, mac) in [(8, "02:00:00:00:00:05"), (7, "02:00:00:00:00:06")] as [(UInt64, String)] {
+            let other: [String: Any] = try ["format": 1, "machineIdentifier": VPhoneMachineIdentity.machineIdentifier(ecid: ecid), "macAddress": mac]
+            #expect((other as NSDictionary).write(to: file, atomically: true))
+            let before = try Data(contentsOf: file)
+            #expect(throws: VPhoneRemoteDiskError.manifestIdentityMismatch(manifest: fixture.manifest.path, path: file.path)) {
+                try fixture.create(identity: .fromManifest)
+            }
+            #expect(try Data(contentsOf: file) == before)
+            #expect(try fixture.entries(fixture.folder) == ["MachineState"])
+        }
+    }
+
+    @Test func `a failed create takes back only an identity it recorded`() throws {
+        let fixture = try Fixture()
+        let file = identityFile(fixture)
+        let noROMs = VPhoneResources(base: fixture.root.appendingPathComponent("no-roms"))
+        try FileManager.default.removeItem(at: file)
+        _ = try writeOwnManifest(fixture)
+        #expect(throws: (any Error).self) { try fixture.create(identity: .fromManifest, resources: noROMs) }
+        #expect(!exists(file))
+
+        let created = try fixture.create(identity: .fromManifest)
+        try VPhoneBundleOperations.undoCreateOnRemoteDisk(named: "vm-1", in: fixture.library, recordedIdentity: created.recordedIdentity)
+        #expect(!exists(file))
+        #expect(try fixture.entries(fixture.folder) == ["MachineState"])
+
+        // One that was there before stays.
+        try fixture.create(identity: .fromManifest)
+        try fixture.moveToAnotherMac()
+        #expect(throws: (any Error).self) { try fixture.create(identity: .fromManifest, resources: noROMs) }
+        #expect(exists(file))
     }
 
     @Test func `a first start interrupted anywhere ends with one identity`() throws {
@@ -337,7 +430,7 @@ struct RemoteDiskMachineTests {
         #expect(try Identity(VPhoneMachineIdentity.settle(VPhoneBundle.load(at: fixture.folder))) == Identity(settled))
         // Or another Mac takes over at that point.
         try fixture.moveToAnotherMac()
-        #expect(try Identity(fixture.create(keepsIdentity: true).bundle) == Identity(settled))
+        #expect(try Identity(fixture.create(identity: .recorded).bundle) == Identity(settled))
     }
 
     @Test func `a start refuses the state of another machine`() throws {

@@ -74,6 +74,21 @@ vphone-cli vm storage phone1 --disk nbd://192.0.2.11/phone1 --nbd-timeout 120 --
 > [!WARNING]
 > 1 台のマシンを 2 台の Mac で同時に実行しないでください。vphone はもう一方の Mac の状況を把握できません。
 
+## ディスクイメージのマシンを移す
+
+`Disk.img` で動いていたマシンの ECID と MAC アドレスは、そのマシン自身の `config.plist` にあります。同じデバイスのままリモートディスクで実行するには、マシンを停止して `Disk.img` をボリュームにコピーし、テンプレートではなくマシンのフォルダのファイルで `MachineState/` を用意します。必要なのは `SEPStorage`、`nvram.bin`、`hv-fw/` と、上の表の記録ファイルです。続いて、マシン自身の `config.plist` と `--identity-from-manifest` を指定して `vm create` を実行します：
+
+```sh
+vphone-cli vm create phone1 \
+  --remote-disk nbd://192.0.2.10:10809/phone1 \
+  --from-manifest phone1-config.plist --identity-from-manifest \
+  --nbd-timeout 120 --disk-epoch "$epoch" --skip-first-boot
+```
+
+このコマンドは最初に `MachineState/identity.plist` を書き込み、ゲストの NVRAM を維持します。`config.plist` に ECID または MAC アドレスがない場合や、`MachineState` に別のデバイスが記録されている場合は拒否します。同じデバイスが記録されていれば、そのまま続行します。`--identity-from-manifest` と `--keep-identity` は同時に使えません。前者は `config.plist` から、後者は `MachineState` から識別情報を取ります。
+
+固定 IP アドレス、ポート転送、mDNS 名は引き継がれません。`vm config` で設定し直してください。元のマシンと新しいマシンは同じデバイスなので、元のマシンは二度と起動しないでください。
+
 ## 削除する
 
 `vm delete` はマシンのフォルダとキャッシュを削除し、サーバーには接続しません。`MachineState` がマウントされたボリュームの場合は、何も変更せずに拒否します。先にアンマウントしてください。このとき `vm rename` も拒否します。

@@ -12,7 +12,7 @@ import Foundation
 /// | --- | --- |
 /// | `nvram.bin`, `SEPStorage` | by every boot, in place |
 /// | `hv-fw/` | by every boot, read only: the direct-boot firmware a local machine stages from its disk's Preboot volume |
-/// | `identity.plist` | by every boot (``VPhoneMachineIdentity``); the first one writes it |
+/// | `identity.plist` | by every boot (``VPhoneMachineIdentity``); the first one writes it, or `vm create --identity-from-manifest` |
 /// | ``recordNames`` | by `vm create`, which copies them into the machine folder |
 ///
 /// All but the identity comes from the template the disk was copied from. None
@@ -106,20 +106,31 @@ public struct VPhoneRemoteDiskMachine: Sendable {
     public let name: String
     public let disk: String
     public let options: VPhoneVirtualMachineManifest.RemoteDiskOptions
-    /// The template's `config.plist`. Only read.
+    /// The template's `config.plist`, or with ``Identity/fromManifest`` the
+    /// machine's own. Only read.
     public let manifestSource: URL
-    /// Whether the machine is the one `MachineState` was last used by, moved
-    /// here, rather than a new one.
-    public let keepsIdentity: Bool
+    public let identity: Identity
+
+    /// Which device the machine is.
+    public enum Identity: Sendable {
+        /// A new one. An existing record is removed.
+        case new
+        /// The one `MachineState` was last used by, moved here.
+        case recorded
+        /// The one ``manifestSource`` names: a machine that had a disk image,
+        /// whose disk and state were copied to the server. Its identity was
+        /// only in its `config.plist`, so it is recorded first.
+        case fromManifest
+    }
 
     public init(
         name: String,
         disk: String,
         options: VPhoneVirtualMachineManifest.RemoteDiskOptions,
         manifestSource: URL,
-        keepsIdentity: Bool = false,
+        identity: Identity = .new,
     ) {
-        self.keepsIdentity = keepsIdentity
+        self.identity = identity
         self.name = name
         self.disk = disk
         self.options = options
@@ -153,16 +164,17 @@ extension VPhoneBundleOperations {
     /// Completes `<library>/<name>/`, which holds only a `MachineState`, into
     /// a machine on a remote disk: the template's `config.plist` with the disk
     /// and state names set, this bundle's ROMs, the template's records, and
-    /// the identity in `MachineState` or, without `keepsIdentity`, none, so
-    /// that the first start makes a new one.
+    /// the identity `spec` asks for; with a new one, none, so that the first
+    /// start makes it.
     ///
-    /// Returns the machine and the expected records `MachineState` lacks. A
-    /// failure removes only what this call added.
+    /// Returns the machine, the expected records `MachineState` lacks, and
+    /// whether this call wrote the identity record. A failure removes only what
+    /// this call added.
     public static func createOnRemoteDisk(
         _ spec: VPhoneRemoteDiskMachine,
         in library: VPhoneLibrary,
         resources: VPhoneResources = .resolve(),
-    ) throws -> (bundle: VPhoneBundle, missingRecords: [String]) {
+    ) throws -> (bundle: VPhoneBundle, missingRecords: [String], recordedIdentity: Bool) {
         try requireValidName(spec.name)
         try spec.validate()
         let template = try VPhoneVirtualMachineManifest.load(from: spec.manifestSource)
@@ -188,12 +200,16 @@ extension VPhoneBundleOperations {
         try VPhoneMachineState.requireBootable(in: folder)
         let state = VPhoneMachineState.directory(in: folder)
         try requireWritable(state)
-        let identity = try keptIdentity(spec, in: folder)
+        let kept = try keptIdentity(spec, template: template, in: folder)
+        let identity = kept?.identity
+        let records = kept?.isRecorded == false
 
         // Out of the way before config.plist exists: a machine without an
         // identity adopts the record it finds when it starts.
-        let discarded = spec.keepsIdentity ? nil : try VPhoneMachineIdentity.setAside(in: folder)
+        let discarded = identity == nil ? try VPhoneMachineIdentity.setAside(in: folder) : nil
         do {
+            // Before config.plist, as at a first start.
+            if records { try identity?.write(in: folder) }
             var missing: [String] = []
             for name in VPhoneMachineState.recordNames {
                 let source = state.appendingPathComponent(name)
@@ -225,26 +241,47 @@ extension VPhoneBundleOperations {
                 try clearNVRAM(of: created)
             }
             if let discarded { _ = unlink(discarded.path) }
-            return (created, missing)
+            return (created, missing, records)
         } catch {
             if let discarded { _ = Darwin.rename(discarded.path, VPhoneMachineIdentity.url(in: folder).path) }
+            if records { VPhoneMachineIdentity.remove(in: folder) }
             removeEntries(of: folder, except: before)
             throw error
         }
     }
 
-    private static func keptIdentity(_ spec: VPhoneRemoteDiskMachine, in folder: URL) throws -> VPhoneMachineIdentity? {
-        guard spec.keepsIdentity else { return nil }
-        guard let identity = try VPhoneMachineIdentity.load(in: folder) else {
-            throw VPhoneRemoteDiskError.missingIdentity(path: VPhoneMachineIdentity.url(in: folder).path)
+    /// The identity the machine keeps and whether `MachineState` has it, or nil
+    /// for a new device. Writes nothing.
+    private static func keptIdentity(
+        _ spec: VPhoneRemoteDiskMachine,
+        template: VPhoneVirtualMachineManifest,
+        in folder: URL,
+    ) throws -> (identity: VPhoneMachineIdentity, isRecorded: Bool)? {
+        let path = VPhoneMachineIdentity.url(in: folder).path
+        switch spec.identity {
+        case .new:
+            return nil
+        case .recorded:
+            guard let record = try VPhoneMachineIdentity.load(in: folder) else {
+                throw VPhoneRemoteDiskError.missingIdentity(path: path)
+            }
+            return (record, true)
+        case .fromManifest:
+            let own = try VPhoneMachineIdentity.from(manifest: template, at: spec.manifestSource)
+            guard let record = try VPhoneMachineIdentity.load(in: folder) else { return (own, false) }
+            guard record.isSameDevice(as: own) else {
+                throw VPhoneRemoteDiskError.manifestIdentityMismatch(manifest: spec.manifestSource.path, path: path)
+            }
+            return (record, true)
         }
-        return identity
     }
 
     /// Undoes ``createOnRemoteDisk(_:in:resources:)`` after a later step of
-    /// its caller failed. The folder and `MachineState` stay.
-    public static func undoCreateOnRemoteDisk(named name: String, in library: VPhoneLibrary) throws {
+    /// its caller failed. The folder and `MachineState` stay; `recordedIdentity`
+    /// is what the creation returned.
+    public static func undoCreateOnRemoteDisk(named name: String, in library: VPhoneLibrary, recordedIdentity: Bool) throws {
         try requireValidName(name)
+        if recordedIdentity { VPhoneMachineIdentity.remove(in: library.url(forName: name)) }
         removeEntries(of: library.url(forName: name), except: [VPhoneMachineState.directoryName, ".DS_Store"])
     }
 

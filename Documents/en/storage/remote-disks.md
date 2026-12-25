@@ -74,6 +74,21 @@ A machine whose `config.plist` and `identity.plist` differ does not start: the w
 > [!WARNING]
 > Never run one machine on two Macs at once. vphone cannot see the other Mac.
 
+## Move a machine with a disk image here
+
+A machine that ran on `Disk.img` keeps its ECID and MAC address in its own `config.plist`. To run it on a remote disk as the same device, stop it, copy `Disk.img` to the volume, and fill `MachineState/` from the machine's folder instead of the template's: `SEPStorage`, `nvram.bin`, `hv-fw/` and the records in the table above. Then run `vm create` with the machine's own `config.plist` and `--identity-from-manifest`:
+
+```sh
+vphone-cli vm create phone1 \
+  --remote-disk nbd://192.0.2.10:10809/phone1 \
+  --from-manifest phone1-config.plist --identity-from-manifest \
+  --nbd-timeout 120 --disk-epoch "$epoch" --skip-first-boot
+```
+
+The command writes `MachineState/identity.plist` first and keeps the guest's NVRAM. It refuses a `config.plist` without an ECID or a MAC address, and a `MachineState` that already records another device. If it records the same device, the command goes on. `--identity-from-manifest` and `--keep-identity` exclude each other: the first takes the identity from `config.plist`, the second from `MachineState`.
+
+A fixed IP address, port forwards and an mDNS name are not taken over; set them again with `vm config`. Never start the old machine again beside the new one: both are the same device.
+
 ## Delete
 
 `vm delete` removes the machine's folder and cache and does not contact the server. While `MachineState` is a mounted volume it refuses and changes nothing; unmount it first. `vm rename` refuses then too.

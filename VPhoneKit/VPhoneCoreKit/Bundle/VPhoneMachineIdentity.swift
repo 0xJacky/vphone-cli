@@ -117,6 +117,33 @@ public struct VPhoneMachineIdentity: Codable, Equatable, Sendable {
         }
     }
 
+    // MARK: A machine that had a local disk
+
+    /// The identity a `config.plist` holds, for a machine whose own manifest it
+    /// is. Neither value is ever made up: a missing or unusable one is refused,
+    /// because the machine would become another device or get another address.
+    static func from(manifest: VPhoneVirtualMachineManifest, at url: URL) throws -> VPhoneMachineIdentity {
+        guard let ecid = ecid(from: manifest.machineIdentifier), ecid != 0 else {
+            throw VPhoneRemoteDiskError.manifestWithoutIdentity(path: url.path, missing: "ECID (machineIdentifier)")
+        }
+        guard let mac = VPhoneMACAddress(string: manifest.networkConfig.macAddress), mac.isUnicast, !mac.isZero else {
+            throw VPhoneRemoteDiskError.manifestWithoutIdentity(path: url.path, missing: "MAC address (networkConfig.macAddress)")
+        }
+        return VPhoneMachineIdentity(machineIdentifier: manifest.machineIdentifier, macAddress: mac.description)
+    }
+
+    /// Whether both records name one device, however the values are written.
+    func isSameDevice(as other: VPhoneMachineIdentity) -> Bool {
+        Self.ecid(from: machineIdentifier) == Self.ecid(from: other.machineIdentifier)
+            && VPhoneMACAddress(string: macAddress) == VPhoneMACAddress(string: other.macAddress)
+    }
+
+    /// Removes a record this process wrote, for a creation that failed.
+    static func remove(in machine: URL) {
+        _ = unlink(url(in: machine).path)
+        try? syncDirectory(VPhoneMachineState.directory(in: machine))
+    }
+
     // MARK: Agreement with config.plist
 
     /// Throws when `config.plist` names another machine than the record. A
