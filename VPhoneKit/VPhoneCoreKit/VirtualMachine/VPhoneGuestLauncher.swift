@@ -91,7 +91,11 @@ public struct VPhoneGuestLaunchPlanner: Sendable {
         if let candidateApp {
             let candidateExecutable = candidateApp
                 .appendingPathComponent(Self.hostExecutableRelativePath)
-            if FileManager.default.isExecutableFile(atPath: candidateExecutable.path) {
+            let candidateBundleID = Bundle(url: candidateApp)?.bundleIdentifier
+                ?? VPhoneProcessResponsibility.hostBundleIdentifier
+            if candidateBundleID == VPhoneProcessResponsibility.hostBundleIdentifier,
+               FileManager.default.isExecutableFile(atPath: candidateExecutable.path)
+            {
                 hostAppURL = candidateApp.standardizedFileURL
                 hostExecutable = candidateExecutable.standardizedFileURL
             } else {

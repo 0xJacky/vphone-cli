@@ -10,6 +10,9 @@ import Foundation
 /// LaunchServices-registered application bundle (`com.vphone.bundle.host`)
 /// rather than each versioned `vphone-cli` executable path.
 public enum VPhoneProcessResponsibility {
+    /// Bundle identifier of `Contents/Helpers/VPhone.app`.
+    public static let hostBundleIdentifier = "com.vphone.bundle.host"
+
     private typealias GetResponsiblePID = @convention(c) (pid_t) -> pid_t
 
     /// Shells commonly used as the top-level program of a launchd job when the

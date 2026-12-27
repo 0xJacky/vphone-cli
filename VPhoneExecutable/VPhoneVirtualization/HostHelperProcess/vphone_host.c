@@ -280,6 +280,8 @@ cleanup:
 }
 
 int main(int argc, char **argv) {
+    (void)signal(SIGPIPE, SIG_IGN);
+
     int *inherited_fds = NULL;
     size_t inherited_fd_count = 0;
     snapshot_open_fds(&inherited_fds, &inherited_fd_count);
