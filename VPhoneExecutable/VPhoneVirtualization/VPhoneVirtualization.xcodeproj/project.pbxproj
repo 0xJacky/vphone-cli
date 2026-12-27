@@ -54,6 +54,7 @@
 		DD0000000000000000000024 /* Build */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Build; sourceTree = "<group>"; };
 		DD0000000000000000000026 /* LocationHelperProcess */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = LocationHelperProcess; sourceTree = "<group>"; };
 		DD0000000000000000000027 /* HypervisorProcess */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = HypervisorProcess; sourceTree = "<group>"; };
+		DD0000000000000000000028 /* HostHelperProcess */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = HostHelperProcess; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -90,6 +91,7 @@
 				DD0000000000000000000024 /* Build */,
 				DD0000000000000000000026 /* LocationHelperProcess */,
 				DD0000000000000000000027 /* HypervisorProcess */,
+				DD0000000000000000000028 /* HostHelperProcess */,
 				DD0000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";

@@ -8,6 +8,8 @@ macos="$bundle/Contents/MacOS"
 resources="$bundle/Contents/Resources"
 frameworks="$bundle/Contents/Frameworks"
 guest="$resources/guest-resources"
+host_app="$bundle/Contents/Helpers/VPhone.app"
+host_helper="$host_app/Contents/MacOS/vphone-host"
 location_app="$bundle/Contents/Helpers/VPhoneLocation.app"
 location_helper="$location_app/Contents/MacOS/vphone-location"
 
@@ -72,14 +74,56 @@ for name in Ghostty terminfo; do
         exit 1
     }
 done
+require_signed_macho "$host_helper"
+/usr/bin/codesign --verify --strict "$host_app"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$host_app/Contents/Info.plist")" == "APPL" ]] || {
+    print -u2 "VPhone.app is not an application bundle"
+    exit 1
+}
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$host_app/Contents/Info.plist")" == "com.vphone.bundle.host" ]] || {
+    print -u2 "VPhone.app has an unexpected bundle identifier"
+    exit 1
+}
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$host_app/Contents/Info.plist")" == "vphone-host" ]] || {
+    print -u2 "VPhone.app has an unexpected CFBundleExecutable"
+    exit 1
+}
+for version_key in CFBundleShortVersionString CFBundleVersion; do
+    outer_ver="$(/usr/libexec/PlistBuddy -c "Print :$version_key" "$bundle/Contents/Info.plist")"
+    host_ver="$(/usr/libexec/PlistBuddy -c "Print :$version_key" "$host_app/Contents/Info.plist")"
+    [[ "$outer_ver" == "$host_ver" ]] || {
+        print -u2 "VPhone.app $version_key ($host_ver) does not match VPhone.bundle ($outer_ver)"
+        exit 1
+    }
+done
+host_uuid="$(/usr/bin/dwarfdump --uuid "$host_helper" 2>/dev/null | /usr/bin/awk '/^UUID:/ { print $2; exit }')"
+[[ "$host_uuid" =~ '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$' &&
+   "$host_uuid" != "00000000-0000-0000-0000-000000000000" ]] || {
+    print -u2 "vphone-host is missing a valid non-zero LC_UUID: $host_uuid"
+    exit 1
+}
+for usage_key in NSLocalNetworkUsageDescription NSNetworkVolumesUsageDescription NSMicrophoneUsageDescription NSCameraUsageDescription; do
+    /usr/libexec/PlistBuddy -c "Print :$usage_key" "$host_app/Contents/Info.plist" >/dev/null 2>&1 || {
+        print -u2 "VPhone.app is missing $usage_key"
+        exit 1
+    }
+    for language in en zh-Hans ja ko vi; do
+        strings="$host_app/Contents/Resources/$language.lproj/InfoPlist.strings"
+        /usr/libexec/PlistBuddy -c "Print :$usage_key" "$strings" >/dev/null 2>&1 || {
+            print -u2 "Missing $usage_key in VPhone.app: $language"
+            exit 1
+        }
+    done
+done
+
 require_signed_macho "$location_helper"
 /usr/bin/codesign --verify --strict "$location_app"
 # A build that names a signing identity is meant to keep the privacy grants
-# (network volumes, microphone) of the builds before it, which only holds
-# while the designated requirement names the team rather than this build's
-# cdhash (see StageBundle.sh).
+# (Local Network, network volumes, microphone) of the builds before it, which
+# only holds while the designated requirement names the team rather than this
+# build's cdhash (see StageBundle.sh).
 if [[ "${VPHONE_SIGN_IDENTITY:--}" != - ]]; then
-    for code in "$bundle" "$macos/vphone-hv"; do
+    for code in "$bundle" "$macos/vphone-hv" "$macos/vphone-cli" "$host_app"; do
         requirement="$(/usr/bin/codesign -d -r- "$code" 2>/dev/null)"
         [[ "$requirement" == *'certificate leaf[subject.OU]'* && "$requirement" != *cdhash* ]] || {
             print -u2 "Not signed with a team identity: ${code#$bundle/}"
@@ -295,6 +339,9 @@ while IFS= read -r file; do
         "$macos/"*)
             [[ "$platform" != IOS ]] || { print -u2 "iOS binary in Contents/MacOS: ${file#$bundle/}"; exit 1; }
             ;;
+        "$host_helper")
+            [[ "$platform" != IOS ]] || { print -u2 "iOS binary in VPhone.app"; exit 1; }
+            ;;
         "$location_helper")
             [[ "$platform" != IOS ]] || { print -u2 "iOS binary in VPhoneLocation.app"; exit 1; }
             ;;
@@ -315,7 +362,7 @@ while IFS= read -r file; do
             [[ "$platform" == IOS ]] || { print -u2 "Non-iOS binary in guest-resources: ${file#$bundle/}"; exit 1; }
             ;;
         *)
-            print -u2 "Mach-O outside Contents/MacOS, Contents/Frameworks, VPhoneLocation.app and guest-resources: ${file#$bundle/}"
+            print -u2 "Mach-O outside Contents/MacOS, Contents/Frameworks, VPhone.app, VPhoneLocation.app and guest-resources: ${file#$bundle/}"
             exit 1
             ;;
     esac
@@ -354,7 +401,7 @@ for daemon in vphoned vphoned-tvos vphoned-watchos vphoned-visionos; do
         exit 1
     }
 done
-for name in vphone-cli ../Helpers/VPhoneLocation.app/Contents/MacOS/vphone-location; do
+for name in vphone-cli ../Helpers/VPhone.app/Contents/MacOS/vphone-host ../Helpers/VPhoneLocation.app/Contents/MacOS/vphone-location; do
     process_entitlements="$(/usr/bin/codesign -d --entitlements - --xml "$macos/$name" 2>/dev/null || true)"
     [[ "$process_entitlements" != *'com.apple.private.virtualization'* &&
         "$process_entitlements" != *'com.apple.CommCenter.fine-grained'* ]] || {
@@ -363,7 +410,7 @@ for name in vphone-cli ../Helpers/VPhoneLocation.app/Contents/MacOS/vphone-locat
     }
 done
 
-for name in vphone-hv vphone-cli ../Helpers/VPhoneLocation.app/Contents/MacOS/vphone-location; do
+for name in vphone-hv vphone-cli ../Helpers/VPhone.app/Contents/MacOS/vphone-host ../Helpers/VPhoneLocation.app/Contents/MacOS/vphone-location; do
     /usr/bin/otool -L "$macos/$name" | /usr/bin/awk 'NR > 1 {print $1}' |
     while IFS= read -r dependency; do
         case "$dependency" in

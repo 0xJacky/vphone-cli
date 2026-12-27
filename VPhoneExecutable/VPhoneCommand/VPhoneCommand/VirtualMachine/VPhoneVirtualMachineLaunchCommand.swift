@@ -199,7 +199,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
                 executable: VPhoneResources.runningExecutable(),
                 arguments: arguments,
                 logFile: log,
-                disclaim: false,
+                disclaim: VPhoneProcessResponsibility.shouldAdoptHostApp(),
                 launchLock: lock,
             )
         } catch {

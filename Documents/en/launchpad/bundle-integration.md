@@ -22,6 +22,7 @@ The `VPhone` scheme produces `VPhone.bundle`, and `ValidateBundle.sh` checks it 
 | `Contents/MacOS/libswiftCompatibilitySpan.vphone.dylib` | Swift back-deployment library for `vphone-hv` on macOS 15 |
 | `Contents/MacOS/libvphone-kmutil-shim.dylib` | Inserted into the ad hoc signed `kmutil` that links a kernelcache mix without root |
 | `Contents/Frameworks/VPhonePatchKit.framework` | The patch API that `vphone-cli` and imported patch sets link against |
+| `Contents/Helpers/VPhone.app` | Responsible host application (`com.vphone.bundle.host`) adopted when `vphone-cli` runs without an outer responsible app (such as from `launchd`) |
 | `Contents/Helpers/VPhoneLocation.app` | Asks macOS for the Mac's location and hands it to the guest |
 | `Contents/Resources/OpenAVB/OpenAVB.bin`, `Contents/Resources/OpenSEP/OpenSEP.bin` | The boot ROM and SEP ROM every machine starts from |
 | `Contents/Resources/guest-resources/vphoned` | Pre-signed guest daemon with its own entitlements, with `vphoned-tvos`, `vphoned-watchos` and `vphoned-visionos` beside it; the bundle contains no unsigned copy |
@@ -33,18 +34,18 @@ The `VPhone` scheme produces `VPhone.bundle`, and `ValidateBundle.sh` checks it 
 
 ## Signing
 
-All executable payloads use ad hoc code signatures and are intentionally not submitted for Apple notarization: `VPhone.bundle` contains code that modifies firmware and guest system components, which is prone to antivirus false positives when uploaded for notarization. `vphone-hv` carries the public `com.apple.security.hypervisor` entitlement and `vphoned` its own guest entitlements; no host program carries a private entitlement. The bundle has no `CFBundleExecutable`, app launcher, SMJobBless helper, installer, password prompt, or automatic root acquisition.
+All executable payloads default to ad hoc code signatures and are intentionally not submitted for Apple notarization: `VPhone.bundle` contains code that modifies firmware and guest system components, which is prone to antivirus false positives when uploaded for notarization. When an integrator builds with `VPHONE_SIGN_IDENTITY` set to a Developer ID identity, host-side binaries and `VPhone.app` are signed with that identity so macOS privacy grants persist across builds; guest binaries remain ad hoc. `vphone-hv` carries the public `com.apple.security.hypervisor` entitlement and `vphoned` its own guest entitlements; no host program carries a private entitlement. The bundle has no `CFBundleExecutable`, app launcher, SMJobBless helper, installer, password prompt, or automatic root acquisition.
 
-Because `VPhone.bundle` stays ad hoc signed, `vphone-launchpad` keeps its `SMJobBless` helper and root-owned bundle store so `vphone-launchpad-launcher` can trust the bundle path before sharing Launchpad's privacy permissions. If you want a completely `sudo`-less setup with no helper or administrator prompt, invoke `VPhone.bundle/Contents/MacOS/vphone-cli` directly instead of going through Launchpad.
+Because the default `VPhone.bundle` stays ad hoc signed, `vphone-launchpad` keeps its `SMJobBless` helper and root-owned bundle store so `vphone-launchpad-launcher` can trust the bundle path before sharing Launchpad's privacy permissions. If you want a completely `sudo`-less setup with no helper or administrator prompt, invoke `VPhone.bundle/Contents/MacOS/vphone-cli` directly instead of going through Launchpad.
 
 ## Privacy permissions
 
-macOS asks for a privacy permission (microphone, location) on behalf of the responsible process and ties the grant to that process's code signature.
+macOS asks for a privacy permission (Local Network, Network Volumes, Microphone, Camera, Location) on behalf of the responsible process and ties the grant to that process's code signature.
 
-- If you start `vphone-cli` with responsibility disclaimed, it becomes the responsible process for `vphone-hv`. It is signed ad hoc, so each new bundle build is asked again.
-- If you start `vphone-cli` as an ordinary child of a process with a stable signature, without disclaiming responsibility, the permission is asked once.
+- If you start `vphone-cli` as an ordinary child of an existing responsible app (such as `vphone-launchpad-launcher` or a terminal), without disclaiming responsibility, macOS attributes requests to that outer app and asks once.
+- If `vphone-cli` runs as its own responsible process (such as from a `launchd` agent or with responsibility disclaimed), it registers `Contents/Helpers/VPhone.app` (`com.vphone.bundle.host`) with LaunchServices and launches `vphone-hv` under it. When the bundle is signed with a stable certificate (`VPHONE_SIGN_IDENTITY`), grants such as Local Network and Network Volumes carry across bundle upgrades without re-prompting.
 
-Launchpad does the second with `vphone-launchpad-launcher`, which it carries in its own `Contents/MacOS`. macOS attributes a tool there to the enclosing app, so the prompt, the usage description and the grant are the app's. Under the hardened runtime the app's main executable must carry the matching resource entitlement (`com.apple.security.device.audio-input`, `com.apple.security.personal-information.location`); without it macOS refuses the request without asking.
+Launchpad uses the first mode with `vphone-launchpad-launcher`, which it carries in its own `Contents/MacOS`. macOS attributes a tool there to the enclosing app, so the prompt, the usage description and the grant are the app's. Under the hardened runtime the app's main executable must carry the matching resource entitlement (`com.apple.security.device.audio-input`, `com.apple.security.personal-information.location`); without it macOS refuses the request without asking.
 
 ## Version compatibility
 

@@ -40,10 +40,22 @@ public enum VPhoneGuestLaunchError: Error, CustomStringConvertible {
 public struct VPhoneGuestLaunchPlanner: Sendable {
     /// The VM process, shipped beside `vphone-cli`.
     public static let executableName = "vphone-hv"
+    /// Companion application bundle relative to `VPhone.bundle/Contents`.
+    public static let hostAppRelativePath = "Helpers/VPhone.app"
+    /// Responsible host helper executable relative to `VPhone.app`.
+    public static let hostExecutableRelativePath = "Contents/MacOS/vphone-host"
 
     /// The guest binary. Host preflight checks this, because this is the
     /// binary that has to carry the entitlement.
     public let guestExecutable: URL
+
+    /// Companion `Contents/Helpers/VPhone.app` bundle, if shipped beside
+    /// `guestExecutable` with an executable `vphone-host`.
+    public let hostAppURL: URL?
+
+    /// Companion `Contents/Helpers/VPhone.app/Contents/MacOS/vphone-host`
+    /// executable, if present.
+    public let hostExecutable: URL?
 
     public init() throws {
         try self.init(executable: VPhoneResources.siblingExecutable(Self.executableName))
@@ -51,7 +63,8 @@ public struct VPhoneGuestLaunchPlanner: Sendable {
 
     /// Use a trusted file URL for `vphone-hv` when it lives outside the
     /// caller's executable directory. The same entitlement check applies.
-    public init(executable: URL) throws {
+    /// `hostApp` names the companion `VPhone.app`; nil looks beside the bundle.
+    public init(executable: URL, hostApp: URL? = nil) throws {
         guard executable.isFileURL, FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw VPhoneGuestLaunchError.missingCompanion(
                 name: Self.executableName,
@@ -62,11 +75,54 @@ public struct VPhoneGuestLaunchPlanner: Sendable {
             throw VPhoneGuestLaunchError.missingEntitlements(guest: executable)
         }
         guestExecutable = executable
+
+        let candidateApp: URL?
+        if let hostApp {
+            candidateApp = hostApp
+        } else if executable.deletingLastPathComponent().lastPathComponent == "MacOS" {
+            candidateApp = executable
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent(Self.hostAppRelativePath, isDirectory: true)
+        } else {
+            candidateApp = nil
+        }
+
+        if let candidateApp {
+            let candidateExecutable = candidateApp
+                .appendingPathComponent(Self.hostExecutableRelativePath)
+            if FileManager.default.isExecutableFile(atPath: candidateExecutable.path) {
+                hostAppURL = candidateApp.standardizedFileURL
+                hostExecutable = candidateExecutable.standardizedFileURL
+            } else {
+                hostAppURL = nil
+                hostExecutable = nil
+            }
+        } else {
+            hostAppURL = nil
+            hostExecutable = nil
+        }
     }
 
     /// The command to spawn for one boot.
     public func plan(_ arguments: [String]) -> (executable: URL, arguments: [String]) {
         (guestExecutable, arguments)
+    }
+
+    /// Executable and responsibility-disclaim policy for launching the guest VM.
+    /// When the current process (or a bare launchd shell) is responsible for
+    /// itself and the bundle includes `Contents/Helpers/VPhone.app`, registers
+    /// `VPhone.app` with LaunchServices and launches `vphone-host` disclaimed
+    /// so macOS attributes TCC and Local Network permissions to the app bundle
+    /// (`com.vphone.bundle.host`) across bundle upgrades.
+    public func resolvedLaunchTarget(
+        adoptingHostApp: Bool = VPhoneProcessResponsibility.shouldAdoptHostApp(),
+    ) -> (executable: URL, disclaim: Bool) {
+        if adoptingHostApp, let hostAppURL, let hostExecutable {
+            VPhoneProcessResponsibility.registerHostApp(hostAppURL)
+            return (hostExecutable, true)
+        }
+        return (guestExecutable, false)
     }
 
     /// Run a guest to completion and return its exit status.
@@ -80,12 +136,14 @@ public struct VPhoneGuestLaunchPlanner: Sendable {
         cwd: URL? = nil,
         inheritedFileDescriptors: [Int32] = [],
     ) throws -> Int32 {
-        let (exe, args) = plan(arguments)
+        let (_, args) = plan(arguments)
+        let target = resolvedLaunchTarget()
         return try VPhoneProcessRunner.runForeground(
-            exe,
+            target.executable,
             args,
             cwd: cwd,
             inheritedFileDescriptors: inheritedFileDescriptors,
+            disclaim: target.disclaim,
         )
     }
 

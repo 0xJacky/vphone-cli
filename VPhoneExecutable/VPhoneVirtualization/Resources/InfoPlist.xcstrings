@@ -1,6 +1,74 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "NSCameraUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shares this Mac's camera with the virtual iPhone while System Camera streaming is enabled."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システムカメラのストリーミングが有効な間、この Mac のカメラを仮想 iPhone と共有します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "시스템 카메라 스트리밍이 켜져 있는 동안 이 Mac의 카메라를 가상 iPhone과 공유합니다."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chia sẻ camera của máy Mac này với iPhone ảo khi tính năng truyền phát Camera hệ thống được bật."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在启用系统相机串流时，将这台 Mac 的相机共享给虚拟 iPhone。"
+          }
+        }
+      }
+    },
+    "NSLocalNetworkUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connects the virtual iPhone and its storage to devices and services on the local network."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想 iPhone とそのストレージをローカルネットワーク上のデバイスやサービスに接続します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "가상 iPhone과 스토리지를 로컬 네트워크의 기기 및 서비스에 연결합니다."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kết nối iPhone ảo và bộ nhớ của nó với các thiết bị và dịch vụ trên mạng cục bộ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将虚拟 iPhone 及其存储连接到局域网中的设备与服务。"
+          }
+        }
+      }
+    },
     "NSLocationUsageDescription" : {
       "localizations" : {
         "en" : {
@@ -133,6 +201,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "将这台 Mac 的麦克风共享给虚拟 iPhone，使其中运行的 App 能够录音。"
+          }
+        }
+      }
+    },
+    "NSNetworkVolumesUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reads and writes virtual machine disks and firmware stored on network volumes."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネットワークボリューム上の仮想マシンディスクとファームウェアを読み書きします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "네트워크 볼륨에 저장된 가상 머신 디스크와 펌웨어를 읽고 씁니다."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đọc và ghi đĩa máy ảo cùng firmware được lưu trên ổ đĩa mạng."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读写存放在网络宗卷上的虚拟机磁盘与固件。"
           }
         }
       }

@@ -205,6 +205,7 @@ public enum VPhoneProcessRunner {
         env: [String: String]? = nil,
         echo: Bool = true,
         inheritedFileDescriptors: [Int32] = [],
+        disclaim: Bool = false,
     ) throws -> Int32 {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
@@ -315,6 +316,16 @@ public enum VPhoneProcessRunner {
         posix_spawnattr_setpgroup(&attributes, 0)
         posix_spawnattr_setsigdefault(&attributes, &defaults)
         posix_spawnattr_setsigmask(&attributes, &childMask)
+        if disclaim {
+            typealias SetDisclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+            guard let symbol = dlsym(dlopen(nil, RTLD_NOW), "responsibility_spawnattrs_setdisclaim") else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSYS))
+            }
+            let disclaimResult = unsafeBitCast(symbol, to: SetDisclaim.self)(&attributes, 1)
+            guard disclaimResult == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(disclaimResult))
+            }
+        }
 
         var argv = ([executable.path] + args).map { strdup($0) }
         argv.append(nil)
@@ -335,13 +346,16 @@ public enum VPhoneProcessRunner {
         var ttyFD = FileHandle.standardInput.fileDescriptor
         var openedTTY = false
         var hasTTY = isatty(ttyFD) != 0
-        if !hasTTY {
+        if !hasTTY, !disclaim {
             let fd = open("/dev/tty", O_RDWR)
             if fd >= 0 {
                 ttyFD = fd
                 openedTTY = true
                 hasTTY = true
             }
+        }
+        if hasTTY, disclaim, tcgetpgrp(ttyFD) != getpgrp() {
+            hasTTY = false
         }
         let savedFg = hasTTY ? tcgetpgrp(ttyFD) : -1
         let prevTTOU = hasTTY ? signal(SIGTTOU, SIG_IGN) : nil

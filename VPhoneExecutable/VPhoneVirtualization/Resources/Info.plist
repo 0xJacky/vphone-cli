@@ -18,5 +18,11 @@
 	<string>Shares this Mac's camera with the virtual iPhone while System Camera streaming is enabled.</string>
 	<key>NSCameraUseContinuityCameraDeviceType</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connects the virtual iPhone and its storage to devices and services on the local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Shares this Mac's microphone with the virtual iPhone so apps running inside it can record.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Reads and writes virtual machine disks and firmware stored on network volumes.</string>
 </dict>
 </plist>

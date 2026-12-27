@@ -22,6 +22,7 @@
 | `Contents/MacOS/libswiftCompatibilitySpan.vphone.dylib` | macOS 15 上の `vphone-hv` 用の Swift バックデプロイライブラリ |
 | `Contents/MacOS/libvphone-kmutil-shim.dylib` | root なしで kernelcache ミックスをリンクする、アドホック署名された `kmutil` に挿入されます |
 | `Contents/Frameworks/VPhonePatchKit.framework` | `vphone-cli` とインポートされたパッチセットがリンクするパッチ API |
+| `Contents/Helpers/VPhone.app` | 外側の責任アプリを持たずに `vphone-cli` が起動された場合（`launchd` など）に責任プロセスとなるホストアプリ（`com.vphone.bundle.host`） |
 | `Contents/Helpers/VPhoneLocation.app` | macOS に Mac の位置情報を求め、ゲストに渡します |
 | `Contents/Resources/OpenAVB/OpenAVB.bin`、`Contents/Resources/OpenSEP/OpenSEP.bin` | すべてのマシンが起動に使うブート ROM と SEP ROM |
 | `Contents/Resources/guest-resources/vphoned` | 独自のエンタイトルメントを持つ署名済みのゲストデーモン。隣に `vphoned-tvos`、`vphoned-watchos`、`vphoned-visionos` があります。バンドルに未署名のコピーは含まれません |
@@ -33,18 +34,18 @@
 
 ## 署名
 
-実行可能なペイロードはすべてアドホックのコード署名を使っており、意図的に Apple の公証へ提出していません。`VPhone.bundle` にはファームウェアやゲストのシステムコンポーネントを書き換えるコードが含まれており、公証のためにアップロードするとウイルス対策ソフトに誤検出されやすいためです。`vphone-hv` は公開エンタイトルメント `com.apple.security.hypervisor` を、`vphoned` はゲスト用の独自のエンタイトルメントを持ちます。非公開のエンタイトルメントを持つホストのプログラムはありません。バンドルには `CFBundleExecutable`、アプリランチャー、SMJobBless ヘルパー、インストーラ、パスワード入力、自動的な root 権限の取得のいずれもありません。
+実行可能なペイロードは既定ではすべてアドホックのコード署名を使っており、意図的に Apple の公証へ提出していません。`VPhone.bundle` にはファームウェアやゲストのシステムコンポーネントを書き換えるコードが含まれており、公証のためにアップロードするとウイルス対策ソフトに誤検出されやすいためです。組み込み側が `VPHONE_SIGN_IDENTITY` に Developer ID 証明書を指定してビルドすると、ホスト側のバイナリと `VPhone.app` がその ID で署名され、macOS のプライバシー許可がビルドをまたいで引き継がれます。ゲスト側バイナリはアドホック署名のままです。`vphone-hv` は公開エンタイトルメント `com.apple.security.hypervisor` を、`vphoned` はゲスト用の独自のエンタイトルメントを持ちます。非公開のエンタイトルメントを持つホストのプログラムはありません。バンドルには `CFBundleExecutable`、アプリランチャー、SMJobBless ヘルパー、インストーラ、パスワード入力、自動的な root 権限の取得のいずれもありません。
 
-`VPhone.bundle` がアドホック署名のままであるため、`vphone-launchpad` は `SMJobBless` ヘルパーと root 所有のバンドルストアを維持し、`vphone-launchpad-launcher` が Launchpad のプライバシー許可を共有する前にバンドルのパスを信頼できるようにしています。ヘルパーや管理者確認を一切使わない完全な `sudo` レス構成が必要な場合は、Launchpad を介さずに `VPhone.bundle/Contents/MacOS/vphone-cli` を直接手動で呼び出してください。
+既定の `VPhone.bundle` がアドホック署名のままであるため、`vphone-launchpad` は `SMJobBless` ヘルパーと root 所有のバンドルストアを維持し、`vphone-launchpad-launcher` が Launchpad のプライバシー許可を共有する前にバンドルのパスを信頼できるようにしています。ヘルパーや管理者確認を一切使わない完全な `sudo` レス構成が必要な場合は、Launchpad を介さずに `VPhone.bundle/Contents/MacOS/vphone-cli` を直接手動で呼び出してください。
 
 ## プライバシーの許可
 
-macOS は、責任プロセスに代わってプライバシーの許可（マイク、位置情報）を求め、その許可をプロセスのコード署名に紐付けます。
+macOS は、責任プロセスに代わってプライバシーの許可（ローカルネットワーク、ネットワークボリューム、マイク、カメラ、位置情報）を求め、その許可をプロセスのコード署名に紐付けます。
 
-- 責任を放棄した状態で `vphone-cli` を起動すると、`vphone-cli` が `vphone-hv` の責任プロセスになります。`vphone-cli` はアドホック署名なので、バンドルを新しくビルドするたびに再び許可を求められます。
-- 署名が変わらないプロセスの通常の子プロセスとして、責任を放棄せずに `vphone-cli` を起動すると、許可を求められるのは一度だけです。
+- 既存の責任アプリ（`vphone-launchpad-launcher` やターミナルなど）の通常の子プロセスとして、責任を放棄せずに `vphone-cli` を起動すると、macOS は要求を外側のアプリに帰属させ、許可を求められるのは一度だけです。
+- `vphone-cli` が自身の責任プロセスとして動作する場合（`launchd` エージェントからの起動や責任を放棄した起動など）は、`Contents/Helpers/VPhone.app`（`com.vphone.bundle.host`）を LaunchServices に登録したうえで、その配下で `vphone-hv` を起動します。安定した証明書（`VPHONE_SIGN_IDENTITY`）でバンドルに署名していれば、ローカルネットワークやネットワークボリュームなどの許可はバンドルの更新後も再確認なしで引き継がれます。
 
-Launchpad は、自身の `Contents/MacOS` に含まれる `vphone-launchpad-launcher` を使って後者の方法を取っています。macOS はそこにあるツールを、それを含むアプリに帰属させるため、許可の確認、利用目的の説明、許可はそのアプリのものになります。Hardened Runtime では、アプリのメイン実行ファイルが対応するリソースエンタイトルメント（`com.apple.security.device.audio-input`、`com.apple.security.personal-information.location`）を持っている必要があります。持っていない場合、macOS は確認せずに要求を拒否します。
+Launchpad は、自身の `Contents/MacOS` に含まれる `vphone-launchpad-launcher` を使って前者の方法を取っています。macOS はそこにあるツールを、それを含むアプリに帰属させるため、許可の確認、利用目的の説明、許可はそのアプリのものになります。Hardened Runtime では、アプリのメイン実行ファイルが対応するリソースエンタイトルメント（`com.apple.security.device.audio-input`、`com.apple.security.personal-information.location`）を持っている必要があります。持っていない場合、macOS は確認せずに要求を拒否します。
 
 ## バージョンの互換性
 

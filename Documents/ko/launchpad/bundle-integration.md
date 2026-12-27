@@ -22,6 +22,7 @@
 | `Contents/MacOS/libswiftCompatibilitySpan.vphone.dylib` | macOS 15에서 `vphone-hv`가 사용하는 Swift 백디플로이먼트 라이브러리 |
 | `Contents/MacOS/libvphone-kmutil-shim.dylib` | root 권한 없이 kernelcache 믹스를 링크하는 애드혹 서명 `kmutil`에 삽입됨 |
 | `Contents/Frameworks/VPhonePatchKit.framework` | `vphone-cli`와 가져온 패치 세트가 링크하는 패치 API |
+| `Contents/Helpers/VPhone.app` | 외부 책임 앱 없이 `vphone-cli`가 실행될 때(`launchd` 등) 책임 프로세스가 되는 호스트 앱(`com.vphone.bundle.host`) |
 | `Contents/Helpers/VPhoneLocation.app` | macOS에 Mac의 위치를 요청하여 게스트에 전달 |
 | `Contents/Resources/OpenAVB/OpenAVB.bin`, `Contents/Resources/OpenSEP/OpenSEP.bin` | 모든 머신이 시작하는 부트 ROM과 SEP ROM |
 | `Contents/Resources/guest-resources/vphoned` | 자체 권한으로 미리 서명된 게스트 데몬. 옆에 `vphoned-tvos`, `vphoned-watchos`, `vphoned-visionos`가 있습니다. 번들에 서명되지 않은 사본은 없습니다 |
@@ -33,18 +34,18 @@
 
 ## 서명
 
-모든 실행 파일은 애드혹 코드 서명을 사용하며 의도적으로 Apple 공증에 제출하지 않습니다. `VPhone.bundle`에는 펌웨어와 게스트 시스템 구성 요소를 수정하는 코드가 들어 있어, 공증을 위해 업로드하면 백신 소프트웨어에 오탐되기 쉽기 때문입니다. `vphone-hv`는 공개 권한 `com.apple.security.hypervisor`를, `vphoned`는 자체 게스트 권한을 가지며, 비공개 권한을 가진 호스트 프로그램은 없습니다. 번들에는 `CFBundleExecutable`, 앱 실행기, SMJobBless 도우미, 설치 프로그램, 암호 입력 창, 자동 root 획득 기능이 없습니다.
+모든 실행 파일은 기본적으로 애드혹 코드 서명을 사용하며 의도적으로 Apple 공증에 제출하지 않습니다. `VPhone.bundle`에는 펌웨어와 게스트 시스템 구성 요소를 수정하는 코드가 들어 있어, 공증을 위해 업로드하면 백신 소프트웨어에 오탐되기 쉽기 때문입니다. 통합 측이 빌드 시 `VPHONE_SIGN_IDENTITY`에 Developer ID 인증서를 지정하면 호스트 쪽 바이너리와 `VPhone.app`이 해당 ID로 서명되어 macOS 개인정보 보호 권한이 빌드를 넘어 유지되며, 게스트 바이너리는 애드혹 서명을 유지합니다. `vphone-hv`는 공개 권한 `com.apple.security.hypervisor`를, `vphoned`는 자체 게스트 권한을 가지며, 비공개 권한을 가진 호스트 프로그램은 없습니다. 번들에는 `CFBundleExecutable`, 앱 실행기, SMJobBless 도우미, 설치 프로그램, 암호 입력 창, 자동 root 획득 기능이 없습니다.
 
-`VPhone.bundle`이 애드혹 서명을 유지하기 때문에, `vphone-launchpad`는 `vphone-launchpad-launcher`가 Launchpad의 개인정보 보호 권한을 공유하기 전에 번들 경로를 신뢰할 수 있도록 `SMJobBless` 도우미와 root 소유 번들 저장소를 유지합니다. 도우미나 관리자 확인이 전혀 없는 완전한 `sudo`-less 구성이 필요하다면 Launchpad를 거치지 않고 `VPhone.bundle/Contents/MacOS/vphone-cli`를 직접 수동으로 실행하세요.
+기본 `VPhone.bundle`이 애드혹 서명을 유지하기 때문에, `vphone-launchpad`는 `vphone-launchpad-launcher`가 Launchpad의 개인정보 보호 권한을 공유하기 전에 번들 경로를 신뢰할 수 있도록 `SMJobBless` 도우미와 root 소유 번들 저장소를 유지합니다. 도우미나 관리자 확인이 전혀 없는 완전한 `sudo`-less 구성이 필요하다면 Launchpad를 거치지 않고 `VPhone.bundle/Contents/MacOS/vphone-cli`를 직접 수동으로 실행하세요.
 
 ## 개인정보 보호 권한
 
-macOS는 책임 프로세스(responsible process)를 대신해 개인정보 보호 권한(마이크, 위치)을 요청하고, 허용 여부를 그 프로세스의 코드 서명에 연결합니다.
+macOS는 책임 프로세스(responsible process)를 대신해 개인정보 보호 권한(로컬 네트워크, 네트워크 볼륨, 마이크, 카메라, 위치)을 요청하고, 허용 여부를 그 프로세스의 코드 서명에 연결합니다.
 
-- 책임을 포기(disclaim)한 상태로 `vphone-cli`를 시작하면 `vphone-cli`가 `vphone-hv`의 책임 프로세스가 됩니다. 애드혹으로 서명되어 있으므로, 번들을 새로 빌드할 때마다 다시 요청합니다.
-- 서명이 안정된 프로세스의 일반 하위 프로세스로, 책임을 포기하지 않고 `vphone-cli`를 시작하면 권한을 한 번만 요청합니다.
+- 기존 책임 앱(`vphone-launchpad-launcher`나 터미널 등)의 일반 하위 프로세스로 책임을 포기하지 않고 `vphone-cli`를 시작하면 macOS가 요청을 해당 외부 앱에 귀속시키며 권한을 한 번만 요청합니다.
+- `vphone-cli`가 자체 책임 프로세스로 실행될 때(`launchd` 에이전트나 책임을 포기한 실행 등)는 `Contents/Helpers/VPhone.app`(`com.vphone.bundle.host`)을 LaunchServices에 등록한 뒤 그 아래에서 `vphone-hv`를 실행합니다. 안정된 인증서(`VPHONE_SIGN_IDENTITY`)로 번들에 서명한 경우 로컬 네트워크나 네트워크 볼륨 등의 권한은 번들 업그레이드 이후에도 다시 묻지 않고 이어집니다.
 
-Launchpad는 자신의 `Contents/MacOS`에 포함된 `vphone-launchpad-launcher`로 두 번째 방식을 사용합니다. macOS는 그 위치의 도구를 감싸는 앱에 귀속시키므로, 요청 창, 사용 목적 설명, 허용은 모두 앱의 것이 됩니다. 강화된 런타임에서는 앱의 주 실행 파일에 해당 리소스 권한(`com.apple.security.device.audio-input`, `com.apple.security.personal-information.location`)이 있어야 하며, 없으면 macOS가 묻지 않고 요청을 거부합니다.
+Launchpad는 자신의 `Contents/MacOS`에 포함된 `vphone-launchpad-launcher`로 첫 번째 방식을 사용합니다. macOS는 그 위치의 도구를 감싸는 앱에 귀속시키므로, 요청 창, 사용 목적 설명, 허용은 모두 앱의 것이 됩니다. 강화된 런타임에서는 앱의 주 실행 파일에 해당 리소스 권한(`com.apple.security.device.audio-input`, `com.apple.security.personal-information.location`)이 있어야 하며, 없으면 macOS가 묻지 않고 요청을 거부합니다.
 
 ## 버전 호환성
 

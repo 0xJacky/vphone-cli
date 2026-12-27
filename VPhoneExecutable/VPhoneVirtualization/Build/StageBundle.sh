@@ -14,6 +14,7 @@ frameworks="$bundle/Contents/Frameworks"
 # Host programs run from Contents/MacOS. Everything installed into the guest
 # lives in guest-resources and never runs on the Mac.
 guest="$resources/guest-resources"
+host_app="$bundle/Contents/Helpers/VPhone.app"
 location_app="$bundle/Contents/Helpers/VPhoneLocation.app"
 
 # Nested projects build through one script, so each gets the same cache and
@@ -257,6 +258,28 @@ done
     "$root/VPhoneExecutable/VPhoneVirtualization/Resources/InfoPlist.xcstrings" \
     --output-directory "$resources"
 
+# Responsible host app for headless / launchd invocations of vphone-cli.
+# Compiled directly with -O2 -g0 so ld emits a deterministic content-based
+# LC_UUID that stays stable across bundle builds whenever vphone_host.c is
+# unchanged, while stamping the bundle's version so LaunchServices selects the
+# newest bundle if vphone_host.c ever changes.
+/bin/rm -rf "$host_app"
+/bin/mkdir -p "$host_app/Contents/MacOS" "$host_app/Contents/Resources"
+/bin/cp "$root/VPhoneExecutable/VPhoneVirtualization/Resources/VPhoneHost.Info.plist" \
+    "$host_app/Contents/Info.plist"
+bundle_short_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info_plist")"
+bundle_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info_plist")"
+/usr/bin/plutil -replace CFBundleShortVersionString -string "$bundle_short_version" "$host_app/Contents/Info.plist"
+/usr/bin/plutil -replace CFBundleVersion -string "$bundle_version" "$host_app/Contents/Info.plist"
+/usr/bin/xcrun --sdk macosx clang -arch arm64 -O2 -g0 -std=c11 -fno-common \
+    -Wall -Wextra -Werror -mmacosx-version-min=15.2 \
+    -framework CoreFoundation -framework Security \
+    -o "$host_app/Contents/MacOS/vphone-host" \
+    "$root/VPhoneExecutable/VPhoneVirtualization/HostHelperProcess/vphone_host.c"
+/usr/bin/xcrun xcstringstool compile \
+    "$root/VPhoneExecutable/VPhoneVirtualization/Resources/InfoPlist.xcstrings" \
+    --output-directory "$host_app/Contents/Resources"
+
 # locationd ignores a client inside a generic bundle, so vphone-hv reads the
 # host location through this app. Its InfoPlist.strings translate the
 # location prompt.
@@ -282,11 +305,11 @@ compatibility_library="$(/usr/bin/xcrun swift-stdlib-tool --print \
 # The host-side code is signed with VPHONE_SIGN_IDENTITY when the build names
 # one (a codesign identity, by SHA-1 or name), ad hoc otherwise. An ad hoc
 # signature's designated requirement is its cdhash, and macOS keeps privacy
-# grants against that requirement: the network-volume consent a MachineState
-# on NFS needs (TCC, subject com.vphone.bundle) would be asked again on every
-# Mac after every build. A certificate's requirement names the identifier and
-# the team instead, so the grant outlives the build. The guest binaries stay
-# ad hoc: they run in the guest, not under macOS's code requirements.
+# grants against that requirement: Local Network and network-volume consents
+# would be asked again on every Mac after every build. A certificate's
+# requirement names the identifier and the team instead, so the grant outlives
+# the build. The guest binaries stay ad hoc: they run in the guest, not under
+# macOS's code requirements.
 sign_identity="${VPHONE_SIGN_IDENTITY:--}"
 host_sign=(--force --sign "$sign_identity")
 [[ "$sign_identity" == - ]] || host_sign+=(--timestamp)
@@ -302,6 +325,7 @@ host_sign=(--force --sign "$sign_identity")
 /usr/bin/codesign "${host_sign[@]}" "$macos/libswiftCompatibilitySpan.vphone.dylib"
 /usr/bin/codesign "${host_sign[@]}" "$macos/libvphone-kmutil-shim.dylib"
 /usr/bin/codesign "${host_sign[@]}" --entitlements "$root/VPhoneHypervisor/entitlements.plist" "$macos/vphone-hv"
+/usr/bin/codesign "${host_sign[@]}" "$host_app"
 # locationd keeps the requirement a client first registered with and turns
 # away a client with another one while that one still runs. An ad hoc
 # signature's implicit requirement is its cdhash, so each build would be a

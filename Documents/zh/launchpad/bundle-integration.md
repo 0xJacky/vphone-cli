@@ -22,6 +22,7 @@
 | `Contents/MacOS/libswiftCompatibilitySpan.vphone.dylib` | `vphone-hv` 在 macOS 15 上使用的 Swift 向后部署库 |
 | `Contents/MacOS/libvphone-kmutil-shim.dylib` | 注入到经过 ad hoc 签名的 `kmutil` 中，这个 `kmutil` 无需 root 即可链接 kernelcache 组合 |
 | `Contents/Frameworks/VPhonePatchKit.framework` | `vphone-cli` 和导入的补丁集所链接的补丁 API |
+| `Contents/Helpers/VPhone.app` | 当 `vphone-cli` 没有外层负责 App（例如由 `launchd` 启动）时接管责任的宿主机应用（`com.vphone.bundle.host`） |
 | `Contents/Helpers/VPhoneLocation.app` | 向 macOS 请求 Mac 的位置并转交给客户机 |
 | `Contents/Resources/OpenAVB/OpenAVB.bin`、`Contents/Resources/OpenSEP/OpenSEP.bin` | 每台虚拟机启动所用的启动 ROM 和 SEP ROM |
 | `Contents/Resources/guest-resources/vphoned` | 预先签名、带有自己授权的客户机守护进程，旁边还有 `vphoned-tvos`、`vphoned-watchos` 和 `vphoned-visionos`；bundle 中没有未签名的副本 |
@@ -33,18 +34,18 @@
 
 ## 签名
 
-所有可执行内容都使用 ad hoc 代码签名，且有意不上传 Apple 公证：`VPhone.bundle` 包含修改固件与客户机系统组件的代码，上传公证容易触发杀毒软件误报。`vphone-hv` 携带公开的 `com.apple.security.hypervisor` 授权，`vphoned` 携带它自己的客户机授权；没有任何宿主机程序携带私有授权。bundle 没有 `CFBundleExecutable`、App 启动器、SMJobBless 辅助程序、安装器、密码提示，也不会自动获取 root 权限。
+所有可执行内容默认使用 ad hoc 代码签名，且有意不上传 Apple 公证：`VPhone.bundle` 包含修改固件与客户机系统组件的代码，上传公证容易触发杀毒软件误报。集成方在构建时若将 `VPHONE_SIGN_IDENTITY` 指定为 Developer ID 证书，宿主机侧二进制文件与 `VPhone.app` 会使用该身份签名，从而让 macOS 隐私授权在版本升级间得以延续；客户机侧二进制文件保持 ad hoc 签名。`vphone-hv` 携带公开的 `com.apple.security.hypervisor` 授权，`vphoned` 携带它自己的客户机授权；没有任何宿主机程序携带私有授权。bundle 没有 `CFBundleExecutable`、App 启动器、SMJobBless 辅助程序、安装器、密码提示，也不会自动获取 root 权限。
 
-正因为 `VPhone.bundle` 保持 ad hoc 签名，`vphone-launchpad` 保留了它的 `SMJobBless` 辅助程序与 root 所有的 bundle 存储目录，以便 `vphone-launchpad-launcher` 在共享 Launchpad 的隐私权限前确保 bundle 路径不可被普通用户篡改。如果需要彻底无 `sudo`、无辅助程序且不弹管理员授权的环境，直接手动调用 `VPhone.bundle/Contents/MacOS/vphone-cli` 即可，无需经过 Launchpad。
+正因为默认构建的 `VPhone.bundle` 保持 ad hoc 签名，`vphone-launchpad` 保留了它的 `SMJobBless` 辅助程序与 root 所有的 bundle 存储目录，以便 `vphone-launchpad-launcher` 在共享 Launchpad 的隐私权限前确保 bundle 路径不可被普通用户篡改。如果需要彻底无 `sudo`、无辅助程序且不弹管理员授权的环境，直接手动调用 `VPhone.bundle/Contents/MacOS/vphone-cli` 即可，无需经过 Launchpad。
 
 ## 隐私权限
 
-macOS 会代表负责进程请求隐私权限（麦克风、定位），并把授权与该进程的代码签名绑定。
+macOS 会代表负责进程请求隐私权限（本地网络、网络宗卷、麦克风、相机、定位），并把授权与该进程的代码签名绑定。
 
-- 如果你在放弃责任的情况下启动 `vphone-cli`，它就会成为 `vphone-hv` 的负责进程。它是 ad hoc 签名的，因此每个新的 bundle 构建都会再次请求权限。
-- 如果你把 `vphone-cli` 作为签名稳定的进程的普通子进程启动，且不放弃责任，权限只会请求一次。
+- 如果你把 `vphone-cli` 作为已有负责 App（例如 `vphone-launchpad-launcher` 或终端）的普通子进程启动，且不放弃责任，macOS 会将请求归属到该外层 App，权限只会请求一次。
+- 如果 `vphone-cli` 作为自身的负责进程运行（例如由 `launchd` 代理启动，或在放弃责任的情况下启动），它会先向 LaunchServices 注册 `Contents/Helpers/VPhone.app`（`com.vphone.bundle.host`），再由它启动 `vphone-hv`。当 bundle 使用稳定证书（`VPHONE_SIGN_IDENTITY`）签名时，本地网络和网络宗卷等授权会在 bundle 升级后自动继承，无需再次询问。
 
-Launchpad 采用第二种方式，使用它自己 `Contents/MacOS` 中的 `vphone-launchpad-launcher`。macOS 会把那里的工具归属到外层 App，因此提示、用途说明和授权都属于该 App。在强化运行时下，App 的主可执行文件必须带有对应的资源授权（`com.apple.security.device.audio-input`、`com.apple.security.personal-information.location`）；否则 macOS 会直接拒绝请求，不会询问用户。
+Launchpad 采用第一种方式，使用它自己 `Contents/MacOS` 中的 `vphone-launchpad-launcher`。macOS 会把那里的工具归属到外层 App，因此提示、用途说明和授权都属于该 App。在强化运行时下，App 的主可执行文件必须带有对应的资源授权（`com.apple.security.device.audio-input`、`com.apple.security.personal-information.location`）；否则 macOS 会直接拒绝请求，不会询问用户。
 
 ## 版本兼容性
 
