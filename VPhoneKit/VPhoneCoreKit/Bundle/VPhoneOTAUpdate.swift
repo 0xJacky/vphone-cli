@@ -48,7 +48,7 @@ public enum VPhoneOTAUpdate {
 
     public struct Record: Codable, Sendable {
         public let machinePath: String
-        public let snapshot: String
+        public var snapshot: String
         public let targetBuild: String
         public let targetVersion: String
         public let source: Data
@@ -59,6 +59,7 @@ public enum VPhoneOTAUpdate {
         public var autoLockRebootRequested: Bool?
         public var operationID: String?
         public var networkIsolated: Bool?
+        public var externalSnapshot: Bool?
 
         public init(bundle: VPhoneBundle, build: String, version: String, source: Data) {
             machinePath = bundle.url.resolvingSymlinksInPath().path
@@ -82,6 +83,15 @@ public enum VPhoneOTAUpdate {
         "AVPBooter.vresearch1.bin", "AVPSEPBooter.vresearch1.bin", "OpenAVB.bin", "OpenSEP.bin",
     ]
 
+    /// Local disk snapshots already capture these records; external volume
+    /// snapshots do not snapshot the local wrapper folder, so back them up in
+    /// the OTA journal only when `externalSnapshot` is used.
+    private static let externalOnlyHostNames = [
+        "PatchReceipt.plist", "PatchPreset.plist", "restore-info.json",
+    ]
+
+    private static let allHostNames = hostNames + externalOnlyHostNames
+
     public static func directory(of bundle: VPhoneBundle) -> URL {
         bundle.url.deletingLastPathComponent()
             .appendingPathComponent(".ota-updates", isDirectory: true).appendingPathComponent(bundle.name, isDirectory: true)
@@ -89,7 +99,6 @@ public enum VPhoneOTAUpdate {
 
     /// A second coordinator must not prepare or roll back the same machine.
     public static func withLock<T>(of bundle: VPhoneBundle, _ body: () throws -> T) throws -> T {
-        try bundle.requireLocalDisk(for: "an OTA update")
         let directory = directory(of: bundle)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // A terminal journal can be archived for a fresh attempt. The lock
@@ -108,7 +117,7 @@ public enum VPhoneOTAUpdate {
         let record = try PropertyListDecoder().decode(Record.self, from: data)
         guard record.machinePath == bundle.url.resolvingSymlinksInPath().path,
               (try? VPhoneMachineSnapshots.requireValidName(record.snapshot)) != nil,
-              record.hostFiles.allSatisfy(hostNames.contains),
+              record.hostFiles.allSatisfy(allHostNames.contains),
               record.artifacts.allSatisfy(isArtifactName) else {
             throw Failure("OTA journal does not describe this machine or contains invalid backup paths.")
         }
@@ -129,7 +138,9 @@ public enum VPhoneOTAUpdate {
         let path = directory(of: bundle).appendingPathComponent("Update.plist")
         if FileManager.default.fileExists(atPath: path.path) {
             let previous = try read(of: bundle)
-            guard previous.phase == .rolledBack else {
+            let canArchiveCommitted = previous.phase == .committed
+                && (previous.targetBuild != record.targetBuild || previous.targetVersion != record.targetVersion)
+            guard previous.phase == .rolledBack || canArchiveCommitted else {
                 throw Failure("This machine already has an OTA journal. Resume or roll it back; do not overwrite its recovery state.")
             }
             let current = directory(of: bundle)
@@ -149,7 +160,12 @@ public enum VPhoneOTAUpdate {
         guard actualVersion == version, migrationDone == true,
               result?["buildVersion"] as? String == build,
               result?["success"] as? Bool == true else {
-            throw Failure("Target build migration has not succeeded. Setup skip cannot satisfy this gate.")
+            let resultSummary = result.map { "\($0)" } ?? "nil"
+            throw Failure(
+                "Target build migration has not succeeded. Setup skip cannot satisfy this gate. "
+                    + "(expected=\(version)/\(build), actualVersion=\(actualVersion ?? "nil"), "
+                    + "migrationDone=\(migrationDone.map(String.init) ?? "nil"), result=\(resultSummary))"
+            )
         }
     }
 
@@ -192,7 +208,14 @@ public enum VPhoneOTAUpdate {
 
     /// Called before any service or firmware changes. All large backups must
     /// use APFS clones; no full-copy fallback for Disk.img or restore trees.
-    public static func checkpoint(of bundle: VPhoneBundle) throws {
+    /// Storage-backed machines pass `externalSnapshot` after coordinating
+    /// volume snapshots outside the local machine folder.
+    public static func checkpoint(of bundle: VPhoneBundle, externalSnapshot: String? = nil) throws {
+        if let externalSnapshot {
+            try VPhoneMachineSnapshots.requireValidName(externalSnapshot)
+        } else {
+            try bundle.requireLocalDisk(for: "an OTA update")
+        }
         try VPhoneBundleActivity.requireStopped(bundle)
         var record = try read(of: bundle)
         guard record.phase == .captured || record.phase == .checkpointing else {
@@ -202,21 +225,30 @@ public enum VPhoneOTAUpdate {
         let fm = FileManager.default
         let backup = directory(of: bundle).appendingPathComponent("host", isDirectory: true)
         if record.phase == .captured {
-            record.hostFiles = hostNames.filter { fm.fileExists(atPath: bundle.url.appendingPathComponent($0).path) }
-            record.artifacts = try fm.contentsOfDirectory(atPath: bundle.url.path).filter(isArtifactName).sorted()
+            let trackedHostNames = externalSnapshot == nil ? hostNames : allHostNames
+            record.hostFiles = trackedHostNames.filter { fm.fileExists(atPath: bundle.url.appendingPathComponent($0).path) }
+            if let externalSnapshot {
+                record.snapshot = externalSnapshot
+                record.externalSnapshot = true
+                record.artifacts = []
+            } else {
+                record.artifacts = try fm.contentsOfDirectory(atPath: bundle.url.path).filter(isArtifactName).sorted()
+            }
             record.phase = .checkpointing
             try write(record, of: bundle)
         }
         try fm.createDirectory(at: backup, withIntermediateDirectories: true)
         // Each backup is individually published by rename. A power loss can
         // resume without accepting an incomplete directory as a backup.
+        let crossVolumeCopy = record.externalSnapshot == true
         for name in record.hostFiles + record.artifacts {
             let destination = backup.appendingPathComponent(name)
             if !fm.fileExists(atPath: destination.path) {
-                try cloneTree(bundle.url.appendingPathComponent(name), to: destination)
+                try cloneTree(bundle.url.appendingPathComponent(name), to: destination, allowCrossVolumeCopy: crossVolumeCopy)
             }
         }
-        if !(try VPhoneMachineSnapshots.list(of: bundle)).contains(where: { $0.name == record.snapshot }) {
+        if record.externalSnapshot != true,
+           !(try VPhoneMachineSnapshots.list(of: bundle)).contains(where: { $0.name == record.snapshot }) {
             try VPhoneMachineSnapshots.create(record.snapshot, note: "Before OTA to \(record.targetVersion) (\(record.targetBuild))", of: bundle)
         }
         record.phase = .checkpointed
@@ -250,6 +282,10 @@ public enum VPhoneOTAUpdate {
         guard record.phase != .captured && record.phase != .checkpointing else {
             throw Failure("No completed checkpoint exists; firmware has not been changed.")
         }
+        let external = record.externalSnapshot == true
+        if !external {
+            try bundle.requireLocalDisk(for: "an OTA update")
+        }
         record.phase = .rollingBack
         try write(record, of: bundle)
         let fm = FileManager.default
@@ -262,24 +298,45 @@ public enum VPhoneOTAUpdate {
                 throw Failure("OTA host backup is incomplete: \(name)")
             }
         }
-        try VPhoneMachineSnapshots.revert(to: record.snapshot, of: bundle)
-        let currentArtifacts = try fm.contentsOfDirectory(atPath: bundle.url.path).filter(isArtifactName)
-        for name in Set(hostNames + currentArtifacts + record.artifacts).sorted() {
+        if !external {
+            try VPhoneMachineSnapshots.revert(to: record.snapshot, of: bundle)
+        }
+        let trackedHostNames = external ? allHostNames : hostNames
+        let currentArtifacts = external ? [] : try fm.contentsOfDirectory(atPath: bundle.url.path).filter(isArtifactName)
+        for name in Set(trackedHostNames + currentArtifacts + record.artifacts).sorted() {
             let live = bundle.url.appendingPathComponent(name)
             if (record.hostFiles + record.artifacts).contains(name) {
                 let staged = failed.appendingPathComponent(name)
-                try cloneTree(backup.appendingPathComponent(name), to: staged)
+                try cloneTree(backup.appendingPathComponent(name), to: staged, allowCrossVolumeCopy: external)
                 if fm.fileExists(atPath: live.path) {
                     // config.plist must always exist, including after a
                     // crash: the next CLI needs it to open this machine.
-                    guard renameatx_np(AT_FDCWD, staged.path, AT_FDCWD, live.path, UInt32(RENAME_SWAP)) == 0 else {
-                        throw Failure("Cannot publish restored OTA host file \(name): \(String(cString: strerror(errno)))")
+                    if renameatx_np(AT_FDCWD, staged.path, AT_FDCWD, live.path, UInt32(RENAME_SWAP)) != 0 {
+                        let code = errno
+                        if external && (code == EXDEV || code == ENOTSUP) {
+                            let targetStage = bundle.url.appendingPathComponent(".ota-restore-" + UUID().uuidString)
+                            defer { try? fm.removeItem(at: targetStage) }
+                            try fm.copyItem(at: staged, to: targetStage)
+                            _ = try fm.replaceItemAt(live, withItemAt: targetStage)
+                        } else {
+                            throw Failure("Cannot publish restored OTA host file \(name): \(String(cString: strerror(code)))")
+                        }
                     }
+                } else if external {
+                    let targetStage = bundle.url.appendingPathComponent(".ota-restore-" + UUID().uuidString)
+                    defer { try? fm.removeItem(at: targetStage) }
+                    try fm.copyItem(at: staged, to: targetStage)
+                    try fm.moveItem(at: targetStage, to: live)
                 } else {
                     try fm.moveItem(at: staged, to: live)
                 }
             } else if fm.fileExists(atPath: live.path) {
-                try fm.moveItem(at: live, to: failed.appendingPathComponent(name))
+                if external {
+                    try fm.copyItem(at: live, to: failed.appendingPathComponent(name))
+                    try fm.removeItem(at: live)
+                } else {
+                    try fm.moveItem(at: live, to: failed.appendingPathComponent(name))
+                }
             }
         }
         record.phase = .rolledBack
@@ -291,14 +348,18 @@ public enum VPhoneOTAUpdate {
             && (name.contains("Restore") || ["FirmwareOriginals", "OTAUserland"].contains(name))
     }
 
-    private static func cloneTree(_ source: URL, to destination: URL) throws {
+    private static func cloneTree(_ source: URL, to destination: URL, allowCrossVolumeCopy: Bool = false) throws {
         let fm = FileManager.default
         let stage = destination.deletingLastPathComponent().appendingPathComponent(".ota-copy-" + UUID().uuidString)
         defer { try? fm.removeItem(at: stage) }
         // clonefile copies a whole directory tree in one call and keeps the
         // relative links in firmware frameworks as links; NOFOLLOW extends
         // that to a link at the top. Staged, then published by rename.
-        try VPhoneMachineSnapshots.cloneFile(source, to: stage)
+        do {
+            try VPhoneMachineSnapshots.cloneFile(source, to: stage)
+        } catch where allowCrossVolumeCopy {
+            try fm.copyItem(at: source, to: stage)
+        }
         try fm.moveItem(at: stage, to: destination)
     }
 }

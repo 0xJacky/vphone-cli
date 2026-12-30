@@ -190,4 +190,55 @@ struct OTAUpdateTests {
         #expect(throws: VPhoneOTAUpdate.Failure.self) { try VPhoneOTAUpdate.rollback(of: committed) }
         #expect(try VPhoneOTAUpdate.read(of: bundle).phase == .committed)
     }
+
+    @Test func `a new target archives a committed journal while same target is refused`() throws {
+        let (root, bundle) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try VPhoneOTAUpdate.checkpoint(of: bundle)
+        let previous = try VPhoneOTAUpdate.read(of: bundle)
+        var completed = previous
+        completed.phase = .completed
+        try VPhoneOTAUpdate.write(completed, of: bundle)
+        try VPhoneOTAUpdate.commit(of: bundle)
+
+        let sameTarget = VPhoneOTAUpdate.Record(bundle: bundle, build: "24A446", version: "27.0.1", source: Data("{}".utf8))
+        #expect(throws: VPhoneOTAUpdate.Failure.self) {
+            try VPhoneOTAUpdate.withLock(of: bundle) { try VPhoneOTAUpdate.capture(sameTarget, of: bundle) }
+        }
+
+        let nextTarget = VPhoneOTAUpdate.Record(bundle: bundle, build: "24C101", version: "27.3.1", source: Data("{}".utf8))
+        try VPhoneOTAUpdate.withLock(of: bundle) { try VPhoneOTAUpdate.capture(nextTarget, of: bundle) }
+        let live = try VPhoneOTAUpdate.read(of: bundle)
+        #expect(live.targetBuild == "24C101")
+        #expect(live.targetVersion == "27.3.1")
+        let archived = VPhoneOTAUpdate.directory(of: bundle).deletingLastPathComponent()
+            .appendingPathComponent(bundle.name + "-" + previous.snapshot + "/Update.plist")
+        #expect(FileManager.default.fileExists(atPath: archived.path))
+    }
+
+    @Test func `external snapshot checkpoint and rollback skip local disk snapshots`() throws {
+        let (root, bundle) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = try Data(contentsOf: bundle.configURL)
+        let oldReceipt = Data("old-receipt".utf8)
+        let oldRestoreInfo = Data("{\"ios\":\"27.0.1\"}".utf8)
+        let receiptURL = bundle.url.appendingPathComponent("PatchReceipt.plist")
+        let restoreInfoURL = bundle.url.appendingPathComponent("restore-info.json")
+        try oldReceipt.write(to: receiptURL)
+        try oldRestoreInfo.write(to: restoreInfoURL)
+        try VPhoneOTAUpdate.checkpoint(of: bundle, externalSnapshot: "ota-ext-1")
+        let checkpointed = try VPhoneOTAUpdate.read(of: bundle)
+        #expect(checkpointed.snapshot == "ota-ext-1")
+        #expect(checkpointed.externalSnapshot == true)
+        #expect(try VPhoneMachineSnapshots.list(of: bundle).isEmpty)
+
+        try Data("modified-config".utf8).write(to: bundle.configURL)
+        try Data("new-receipt".utf8).write(to: receiptURL)
+        try Data("{\"ios\":\"27.3.1\"}".utf8).write(to: restoreInfoURL)
+        try VPhoneOTAUpdate.rollback(of: bundle)
+        #expect(try Data(contentsOf: bundle.configURL) == config)
+        #expect(try Data(contentsOf: receiptURL) == oldReceipt)
+        #expect(try Data(contentsOf: restoreInfoURL) == oldRestoreInfo)
+        #expect(try VPhoneOTAUpdate.read(of: bundle).phase == .rolledBack)
+    }
 }

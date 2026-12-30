@@ -370,3 +370,54 @@ The claim that 27.0.1's animations use fewer resources remains a performance
 hypothesis until paired measurements establish a benefit for this app.
 Boot/install memory and foreground media/recovery peaks can set the minimum
 even when steady-state process footprints are small.
+
+## 27.3.1 (24C101) and cross-cloudOS 27.2 (24B115) validation (2026-12-30)
+
+Full data-preserving OTA was extended from `27.0.1 (24A446)` on `cloudOS 26.4 (23E5207q)`
+to `27.3.1 (24C101)` with a concurrent `cloudOS 27.2 (24B115)` platform upgrade on `iPad16,1`
+(`ipad-mini`, 9 vCPUs, 8192 MB RAM, protected apps `com.tencent.ww` 5.0.16 and `com.uozi.uTerm` 2.5.0).
+
+The 24C101 iPad16,1/iPad16,2 full OTA is 8,858,370,048 bytes (36 payload chunks,
+19,857 hard links). SHA-256:
+
+```text
+1b45456bdb05a3c773504374c834b54a11c38723a482045d16d7a2740a5575d6
+```
+
+Key findings validated on hardware:
+
+1. **Cross-cloudOS (`26.4 -> 27.2`) Preboot update**: Replacing all six Preboot IMG4
+   payloads (`kernelcache`, `TXM`, `SPTM`, `StaticTrustCache`, `SEP`, and `DeviceTree`,
+   passing the target tree through `buildDeviceTree` as `unrepairedBase` while retaining
+   personalized manifests) and resolving the target kernelcache path from `BuildManifest.plist`
+   (`kernelcache.research.vresearch101` on `cloudOS 27.2`) booted `iPadOS 27.3.1 (24C101)` on
+   Darwin `27.2.0` cleanly. `cloudOS 27.2`'s SEP unlocked `cloudOS 26.4`'s existing
+   `SEPStorage` and FileVault `Data` volume with zero data loss (52-byte Data canary preserved).
+2. **`DataMigrator` `"unsupported screen class"` diagnosis and fix**: On the first `27.3.1`
+   boot, `patchPreboot` refreshed `devicetree.img4`, causing `vphoned` to drop the stale
+   `MobileGestalt` cache. Rebuilding `MobileGestalt` against `vphone-hv`'s pre-PR-#1447
+   `25.4 mm/inch` `PGDisplay` physical size rounded `iPad16,1` from `326` PPI to `327` PPI
+   (`oBbtJ8x+s1q0OkaiocPuog` pitch `0x147`, `screenClass = -1`), causing `com.apple.datamigrator`
+   to log `stacks+com.apple.datamigrator` (`reason: "unsupported screen class"`) and write
+   `DMLastMigrationResults.success = false`. Cherry-picking PR #1447 (`25.46 mm/inch`
+   `PGDisplay` sizing + `GuestMobileGestaltCache` screen-pitch invalidation) restored `326` PPI
+   (`0x146`, `screenClass = 28`) and `DMLastMigrationResults = {buildVersion: "24C101", success: true}`
+   on a clean rollback-and-rerun.
+3. **LaunchServices re-registration for `icli`-managed protected apps**: During the
+   `27.0.1 -> 27.3.1` `00LaunchServicesMigrator` rebuild, `installd` preserved `bundle_path`
+   and `data_path` for ad-hoc `_icli` user apps (`com.tencent.ww`, `com.uozi.uTerm`) while
+   omitting `GroupContainers` and `SignerIdentity` in LaunchServices, even though all AppGroup
+   UUID directories remained intact on disk. `fw ota complete` now verifies every captured
+   data and AppGroup container's `MCMMetadataIdentifier` on disk before calling `apps.register`
+   (which enforces `_icli` ownership without modifying app binaries), then re-checks exact
+   `bundle_path`, `data_path`, and `group_containers` equality. The restored registration
+   persisted across a cold reboot.
+4. **Foreground verification unlock and stopped-VM `commit`**: `complete` and `verify` now
+   call `screen.unlock` when the guest screen is locked or off before `apps.launch`, and
+   `fw ota commit` no longer invokes guest RPC `apps.removed_system` while the VM is stopped
+   (the check runs in `complete` before stopping and in `verify` after booting).
+5. **External-snapshot OTA journals**: `VPhoneOTAUpdate` now accepts `--external-snapshot`
+   for storage-backed (`DISK: group`) machines, archiving prior committed journals when
+   upgrading to a newer `(version, build)` and backing up `PatchReceipt.plist`,
+   `PatchPreset.plist`, and `restore-info.json` in the OTA journal when external snapshots
+   are used.

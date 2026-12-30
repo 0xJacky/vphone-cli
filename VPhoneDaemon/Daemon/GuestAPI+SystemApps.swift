@@ -54,10 +54,11 @@ extension GuestAPI {
         defer { otaAppsLock.unlock() }
         let fm = FileManager.default
         let root = "/usr/local/share/vphone-ota"
-        let build = "24A446"
-        guard let data = fm.contents(atPath: root + "/Upgrade.plist"),
+        guard let build = systemBuildVersion,
+              !build.isEmpty, !build.contains("/"), build != ".", build != "..",
+              let data = fm.contents(atPath: root + "/Upgrade.plist"),
               let metadata = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String],
-              metadata["Build"] == systemBuildVersion, metadata["Build"] == build else {
+              metadata["Build"] == build else {
             throw GuestAPIError.notFound("No matching installed OTA system-app payload.")
         }
         // An old journal has no removal baseline. Infer only absent apps and

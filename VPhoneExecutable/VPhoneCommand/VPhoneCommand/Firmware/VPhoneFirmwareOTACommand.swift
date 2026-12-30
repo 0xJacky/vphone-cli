@@ -28,15 +28,16 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
     @OptionGroup var lib: VPhoneLibraryOption
     @Argument var action: Action
     @Argument var name: String
-    @Option(help: "Pinned target build (capture; default 24A446)") var build: String?
-    @Option(help: "Pinned target version (capture; default 27.0.1)") var version: String?
+    @Option(help: "Pinned target build (capture; default 24C101)") var build: String?
+    @Option(help: "Pinned target version (capture; default 27.3.1)") var version: String?
     @Option(name: .customLong("app"), help: "Protect this app's bundle, data and group containers (repeatable)")
     var apps: [String] = []
     @Option(help: "Target device IPSW, local path or HTTPS URL (prepare)") var iphoneSource: String?
-    @Option(help: "Source-compatible cloudOS IPSW (prepare)") var cloudosSource: String?
+    @Option(help: "Target-compatible cloudOS IPSW (prepare)") var cloudosSource: String?
     @Option(help: "Full OTA archive, local path or HTTPS URL (prepare)") var source: String?
     @Option(help: "Public AEA symmetric key; not persisted") var key: String?
     @Option(help: "Coordinator operation ID; every phase must match the captured owner") var operationID: String?
+    @Option(help: "External volume snapshot name for storage-backed machines (checkpoint)") var externalSnapshot: String?
     @Flag(help: "Allow rollback of even a completed update, discarding subsequent guest writes") var force = false
     @Flag(help: "Explicitly discard writes after networking resumed; only for manual recovery with --force") var discardOnlineWrites = false
 
@@ -55,14 +56,12 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
             }
             switch action {
             case .capture: try capture(bundle)
-            case .checkpoint: try VPhoneOTAUpdate.checkpoint(of: bundle)
+            case .checkpoint: try VPhoneOTAUpdate.checkpoint(of: bundle, externalSnapshot: externalSnapshot)
             case .isolate: try VPhoneOTAUpdate.isolateNetwork(of: bundle)
             case .quiesce: try quiesce(bundle)
             case .prepare: try prepare(bundle)
             case .complete: try complete(bundle)
-            case .commit:
-                try verifyRemovedSystemApps(bundle, source: sourceState(VPhoneOTAUpdate.read(of: bundle)))
-                try VPhoneOTAUpdate.commit(of: bundle)
+            case .commit: try VPhoneOTAUpdate.commit(of: bundle)
             case .verify: try verifyCommitted(bundle)
             case .rollback:
                 if try VPhoneOTAUpdate.read(of: bundle).phase == .completed, !force {
@@ -108,13 +107,34 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
         return state
     }
 
-    /// The only target this path is qualified for; --version/--build default to it.
-    static let qualifiedVersion = "27.0.1"
-    static let qualifiedBuild = "24A446"
+    /// Qualified full-OTA targets; --version/--build default to the newest.
+    static let qualifiedVersion = "27.3.1"
+    static let qualifiedBuild = "24C101"
+    static let qualifiedTargets: [(version: String, build: String)] = [
+        ("27.0.1", "24A446"),
+        ("27.3.1", "24C101"),
+    ]
+
+    private func resolveQualifiedTarget() -> (version: String, build: String)? {
+        switch (version, build) {
+        case (nil, nil):
+            return (Self.qualifiedVersion, Self.qualifiedBuild)
+        case let (v?, nil):
+            return Self.qualifiedTargets.first { $0.version == v }
+        case let (nil, b?):
+            return Self.qualifiedTargets.first { $0.build == b }
+        case let (v?, b?):
+            return Self.qualifiedTargets.first { $0.version == v && $0.build == b }
+        }
+    }
 
     private func capture(_ bundle: VPhoneBundle) throws {
-        let build = build ?? Self.qualifiedBuild
-        let version = version ?? Self.qualifiedVersion
+        guard let target = resolveQualifiedTarget() else {
+            let allowed = Self.qualifiedTargets.map { "\($0.version) (\($0.build))" }.joined(separator: ", ")
+            throw ValidationError("This OTA path is qualified only for iPhone/iPad: \(allowed).")
+        }
+        let version = target.version
+        let build = target.build
         // An engine retry has the same operation ID. Reuse its source record,
         // never recapture a quiesced or partly migrated guest as the source.
         if let operationID, let existing = try? VPhoneOTAUpdate.read(of: bundle),
@@ -122,15 +142,21 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
            existing.targetVersion == version, existing.phase != .rolledBack {
             return
         }
-        guard version == Self.qualifiedVersion, build == Self.qualifiedBuild,
-              let device = VPhoneGuestDevice.named(bundle.manifest.guestProductType ?? ""),
+        guard let device = VPhoneGuestDevice.named(bundle.manifest.guestProductType ?? ""),
               device.family == .iPhone || device.family == .iPad else {
-            throw ValidationError("This OTA path is qualified only for iPhone/iPad \(Self.qualifiedVersion) (\(Self.qualifiedBuild)).")
+            let allowed = Self.qualifiedTargets.map { "\($0.version) (\($0.build))" }.joined(separator: ", ")
+            throw ValidationError("This OTA path is qualified only for iPhone/iPad: \(allowed).")
         }
         let info = try call(bundle, "device.info")
-        guard info["model"] as? String == device.productType,
-              (info["ios_version"] as? String)?.hasPrefix("26.") == true else {
-            throw ValidationError("Capture needs a responsive configured iPhone/iPad on iOS 26.")
+        let model = info["model"] as? String
+        let modelMatches = model == device.productType || (device.family == .iPhone && model == "iPhone99,11")
+        let sourceVersion = info["ios_version"] as? String ?? ""
+        let sourceBuild = info["ios_build"] as? String ?? ""
+        let sourceEligible = (sourceVersion.hasPrefix("26.") || sourceVersion.hasPrefix("27."))
+            && sourceVersion.compare(version, options: .numeric) == .orderedAscending
+            && sourceBuild != build
+        guard modelMatches, sourceEligible else {
+            throw ValidationError("Capture needs a responsive configured iPhone/iPad on iOS 26/27 older than \(version) (\(build)).")
         }
         let setup = try call(bundle, "setup.status")
         let migration = try call(bundle, "settings.get", ["domain": "com.apple.migration"])
@@ -197,6 +223,7 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
     }
 
     private func prepare(_ original: VPhoneBundle) throws {
+        try original.requireLocalDisk(for: "OTA firmware preparation")
         guard let iphoneSource, let cloudosSource, let source else {
             throw ValidationError("prepare requires --iphone-source, --cloudos-source and --source (full OTA).")
         }
@@ -210,9 +237,13 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
         let cloud = restore["cloudOS"] as? [String: String] ?? [:]
         let resolved = try VPhoneFirmwarePreparer.resolveSources(iPhoneSource: iphoneSource, cloudOSSource: cloudosSource,
                                                                  device: original.manifest.guestProductType)
+        let sourceCloudVersion = cloud["version"] ?? ""
+        let cloudMatchesOrUpgrades = (resolved.cloud.build == cloud["build"] && resolved.cloud.version == sourceCloudVersion)
+            || (!sourceCloudVersion.isEmpty
+                && resolved.cloud.version.compare(sourceCloudVersion, options: .numeric) == .orderedDescending)
         guard resolved.phone.build == record.targetBuild, resolved.phone.version == record.targetVersion,
-              resolved.cloud.build == cloud["build"], resolved.cloud.version == cloud["version"] else {
-            throw ValidationError("Target IPSW must match the pinned OTA; cloudOS must remain at the source build.")
+              cloudMatchesOrUpgrades else {
+            throw ValidationError("Target IPSW must match the pinned OTA; cloudOS must stay at or upgrade from the source build.")
         }
         let full = try VPhoneFirmwarePreparer.resolveOTA(source, key: key, device: resolved.device,
                                                         build: record.targetBuild,
@@ -270,9 +301,7 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
         try verifyRemovedSystemApps(bundle, source: source)
         for app in source["apps"] as? [[String: Any]] ?? [] {
             guard let id = app["bundle_id"] as? String else { throw ValidationError("Invalid protected app record.") }
-            try requireUnchanged(bundle, app: app, id: id, fields: ["bundle_path", "data_path", "group_containers", "version", "build"]) {
-                "\(id) changed \($0) during OTA; its checkpoint is retained."
-            }
+            try reconcileProtectedAppRegistration(bundle, app: app, id: id)
         }
         if setup["pending"] as? Bool == true || setup["running"] as? Bool == true {
             _ = try call(bundle, "setup.skip", ["force": true])
@@ -323,7 +352,11 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
         guard (result["failed"] as? [[String: Any]])?.isEmpty == true else {
             throw ValidationError("Migration passed but the saved service profile could not be restored.")
         }
-        for app in source["apps"] as? [[String: Any]] ?? [] {
+        let protectedApps = source["apps"] as? [[String: Any]] ?? []
+        if !protectedApps.isEmpty {
+            try unlockScreenForForegroundVerification(bundle)
+        }
+        for app in protectedApps {
             guard let id = app["bundle_id"] as? String else { continue }
             let launched = try call(bundle, "apps.launch", ["bundle_id": id])
             guard launched["frontmost_verified"] as? Bool == true else {
@@ -332,6 +365,55 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
         }
         record.phase = .completed
         try VPhoneOTAUpdate.write(record, of: bundle)
+    }
+
+    /// Re-registers an icli/vphoned-managed protected app when LaunchServices
+    /// migration drops its ad-hoc `group_containers` or `signer` metadata.
+    /// Verifies that every captured data/group container still exists on disk
+    /// with its matching `MCMMetadataIdentifier` before calling `apps.register`,
+    /// so registration can never mask a lost container by creating a new UUID.
+    private func reconcileProtectedAppRegistration(_ bundle: VPhoneBundle, app: [String: Any], id: String) throws {
+        try requireUnchanged(bundle, app: app, id: id, fields: ["bundle_path", "data_path", "version", "build"]) {
+            "\(id) changed \($0) during OTA; its checkpoint is retained."
+        }
+        let current = try call(bundle, "apps.info", ["bundle_id": id])
+        let groupsMatch = NSDictionary(dictionary: ["v": current["group_containers"] ?? NSNull()])
+            .isEqual(to: ["v": app["group_containers"] ?? NSNull()])
+        let signerDropped = app["signer"] != nil && current["signer"] == nil
+        if !groupsMatch || signerDropped {
+            guard let bundlePath = app["bundle_path"] as? String,
+                  let dataPath = app["data_path"] as? String else {
+                throw ValidationError("\(id) is missing captured bundle/data paths; its checkpoint is retained.")
+            }
+            _ = try call(bundle, "files.plist", ["path": dataPath + "/.com.apple.mobile_container_manager.metadata.plist"])
+            for (groupID, groupPath) in app["group_containers"] as? [String: String] ?? [:] {
+                let metadata = try call(bundle, "files.plist", ["path": groupPath + "/.com.apple.mobile_container_manager.metadata.plist"])
+                let recorded = (metadata["plist"] as? [String: Any])?["MCMMetadataIdentifier"] as? String
+                guard recorded == groupID else {
+                    throw ValidationError("\(id) group container \(groupID) metadata mismatch at \(groupPath); its checkpoint is retained.")
+                }
+            }
+            _ = try call(bundle, "apps.register", ["path": bundlePath], timeout: 60)
+        }
+        try requireUnchanged(bundle, app: app, id: id, fields: ["bundle_path", "data_path", "group_containers", "version", "build"]) {
+            "\(id) changed \($0) during OTA; its checkpoint is retained."
+        }
+    }
+
+    /// Wakes and unlocks a passcode-less guest before `apps.launch`, retrying
+    /// while a freshly booted SpringBoard finishes coming up.
+    private func unlockScreenForForegroundVerification(_ bundle: VPhoneBundle) throws {
+        let info = try call(bundle, "device.info")
+        let lock = info["lock"] as? [String: Any]
+        guard lock?["locked"] as? Bool == true || lock?["screen_off"] as? Bool == true else { return }
+        for attempt in 1 ... 12 {
+            if let unlocked = try? call(bundle, "screen.unlock", ["timeout_ms": 15000], timeout: 25),
+               unlocked["locked"] as? Bool == false {
+                return
+            }
+            if attempt < 12 { sleep(5) }
+        }
+        throw ValidationError("Screen remained locked; cannot verify foreground app launch.")
     }
 
     /// The running target's version and this boot's migration result;
@@ -382,7 +464,11 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
         _ = try requireTargetMigration(bundle, record)
         let state = try sourceState(record)
         try verifyRemovedSystemApps(bundle, source: state)
-        for app in state["apps"] as? [[String: Any]] ?? [] {
+        let protectedApps = state["apps"] as? [[String: Any]] ?? []
+        if !protectedApps.isEmpty {
+            try unlockScreenForForegroundVerification(bundle)
+        }
+        for app in protectedApps {
             guard let id = app["bundle_id"] as? String else { continue }
             try requireUnchanged(bundle, app: app, id: id, fields: ["bundle_path", "data_path", "group_containers"]) {
                 "Committed app \(id) changed \($0); target data was retained."

@@ -861,10 +861,10 @@ struct VPhoneCustomFirmwareInstaller {
         }
         if isOTAUpdate {
             let unplaced = Set(plan?.unplacedPatches ?? [])
-            recordKernelcacheReceipt(enabled: effectiveEnabled, missed: unplaced, in: bundleDirectory,
-                                     owner: invokingUser.map { ($0.uid, $0.gid) })
-            recordKernelcacheReceipt(enabled: effectiveEnabled, missed: unplaced, in: bundleDirectory,
-                                     owner: invokingUser.map { ($0.uid, $0.gid) }, component: .txm)
+            for component: VPhoneFirmwareComponent in [.kernelcache, .txm, .sptm, .deviceTree, .sep] {
+                recordKernelcacheReceipt(enabled: effectiveEnabled, missed: unplaced, in: bundleDirectory,
+                                         owner: invokingUser.map { ($0.uid, $0.gid) }, component: component)
+            }
         }
         // A serial-only research selection can leave vphoned off. Its host
         // copy exists only after installVphoned staged it successfully.
@@ -2139,7 +2139,8 @@ struct VPhoneCustomFirmwareInstaller {
     ) throws -> URL {
         let staged = work.file("guest-kernelcache")
         if let otaRestore {
-            try otaRestore.readData("kernelcache.research.vphone600").write(to: staged)
+            let kernelPath = Self.manifestKernelcachePath(in: otaRestore) ?? "kernelcache.research.vphone600"
+            try otaRestore.readData(kernelPath).write(to: staged)
             return staged
         }
         guard
@@ -4884,7 +4885,8 @@ struct VPhoneCustomFirmwareInstaller {
               metadata["Build"] == target["ProductBuildVersion"] as? String else {
             throw ValidationError("The staged OTA, configured device and target IPSW/patch plan disagree. Run fw ota-stage with the matching full OTA.")
         }
-        guard try restore.isRegularFile("kernelcache.research.vphone600") else {
+        let kernelPath = Self.manifestKernelcachePath(in: restore) ?? "kernelcache.research.vphone600"
+        guard try restore.isRegularFile(kernelPath) else {
             throw ValidationError("The target has no patched kernelcache. Run fw patch before installing the OTA.")
         }
     }
@@ -5714,17 +5716,20 @@ struct VPhoneCustomFirmwareInstaller {
                 throw ValidationError("Expected one device tree in the Preboot volume but found \(candidates.count). Restore the VM, then install CFW again.")
             }
 
+            var otaUnrepairedDeviceTree: Data?
             if let otaRestore {
                 /// Swap only the IM4P inside a personalized Preboot IMG4,
                 /// keeping its manifest, mode and owner.
-                func replacePayload(_ path: String, _ meta: stat, patched: Data, fourcc: String, label: String) throws {
+                @discardableResult
+                func replacePayload(_ path: String, _ meta: stat, patched: Data, fourcc: String, label: String) throws -> Data? {
                     guard let updated = try CustomFirmwarePostRestoreDeviceTree.firmwareReplacingPayload(
                         prebootIMG4: root.readData(path), patchedComponent: patched, expectedFourcc: fourcc
-                    ) else { return }
+                    ) else { return nil }
                     let staged = work.file("\(fourcc).new")
                     try updated.write(to: staged)
                     try root.replaceFile(path, fromFileAt: staged, mode: meta.st_mode & 0o7777, owner: (meta.st_uid, meta.st_gid))
                     print("  [+] OTA Preboot \(label) updated; personalized manifest retained")
+                    return updated
                 }
                 let kernels = try root.entries().compactMap { name -> String? in
                     let path = "\(name)/System/Library/Caches/com.apple.kernelcaches/kernelcache"
@@ -5734,28 +5739,84 @@ struct VPhoneCustomFirmwareInstaller {
                       let meta = try root.status(kernelPath), meta.st_mode & S_IFMT == S_IFREG else {
                     throw ValidationError("OTA guest has no unique regular Preboot kernelcache.")
                 }
-                try replacePayload(kernelPath, meta, patched: otaRestore.readData("kernelcache.research.vphone600"),
+                let sourceKernelPath = Self.manifestKernelcachePath(in: otaRestore) ?? "kernelcache.research.vphone600"
+                try replacePayload(kernelPath, meta, patched: otaRestore.readData(sourceKernelPath),
                                    fourcc: "krnl", label: "kernelcache")
-                // iOS 27 needs TXM's pre-check admission in addition to its
-                // kernel changes. Keep the original personalized container.
-                let component = "Ap,TrustedExecutionMonitor"
                 guard let manifest = try PropertyListSerialization.propertyList(from: otaRestore.readData("BuildManifest.plist"), format: nil) as? [String: Any],
                       let identities = manifest["BuildIdentities"] as? [[String: Any]] else {
                     throw ValidationError("OTA target has no boot manifest.")
                 }
-                let sources = Set(identities.compactMap { identity -> String? in
-                    let entry = (identity["Manifest"] as? [String: Any])?[component] as? [String: Any]
-                    return (entry?["Info"] as? [String: Any])?["Path"] as? String
-                })
-                guard sources.count == 1, let source = sources.first else {
-                    throw ValidationError("OTA target has no unique TXM component.")
+                func manifestSourcePath(_ component: String) -> String? {
+                    let sources = Set(identities.compactMap { identity -> String? in
+                        let entry = (identity["Manifest"] as? [String: Any])?[component] as? [String: Any]
+                        return (entry?["Info"] as? [String: Any])?["Path"] as? String
+                    })
+                    return sources.count == 1 ? sources.first : nil
                 }
                 let bootFolder = String(deviceTree.prefix { $0 != "/" })
-                let path = "\(bootFolder)/usr/standalone/firmware/FUD/\(component).img4"
-                guard let meta = try root.status(path), meta.st_mode & S_IFMT == S_IFREG else {
+                func findPrebootRegularFile(_ candidates: [String]) throws -> (path: String, meta: stat)? {
+                    for relative in candidates {
+                        let full = "\(bootFolder)/\(relative)"
+                        if let meta = try root.status(full), meta.st_mode & S_IFMT == S_IFREG {
+                            return (full, meta)
+                        }
+                    }
+                    return nil
+                }
+                // iOS 27 needs TXM's pre-check admission in addition to its
+                // kernel changes. Keep the original personalized container.
+                guard let txmSource = manifestSourcePath("Ap,TrustedExecutionMonitor") else {
+                    throw ValidationError("OTA target has no unique TXM component.")
+                }
+                guard let txmTarget = try findPrebootRegularFile([
+                    "usr/standalone/firmware/FUD/Ap,TrustedExecutionMonitor.img4",
+                    "usr/standalone/firmware/FUD/TrustedExecutionMonitor.img4",
+                    "usr/standalone/firmware/txm.img4",
+                ]) else {
                     throw ValidationError("OTA guest has no regular Preboot TXM.")
                 }
-                try replacePayload(path, meta, patched: otaRestore.readData(source), fourcc: "trxm", label: "TXM")
+                try replacePayload(txmTarget.path, txmTarget.meta, patched: otaRestore.readData(txmSource),
+                                   fourcc: "trxm", label: "TXM")
+                // Cross-cloudOS OTA also updates SPTM, StaticTrustCache, SEP
+                // and DeviceTree in Preboot so direct-boot hv-fw stays consistent
+                // with the target kernelcache and TXM.
+                if let sptmSource = manifestSourcePath("Ap,SecurePageTableMonitor"),
+                   let sptmTarget = try findPrebootRegularFile([
+                       "usr/standalone/firmware/FUD/Ap,SecurePageTableMonitor.img4",
+                       "usr/standalone/firmware/FUD/Ap,SPTM.img4",
+                       "usr/standalone/firmware/FUD/SPTM.img4",
+                       "usr/standalone/firmware/SPTM.img4",
+                       "usr/standalone/firmware/sptm.img4",
+                   ]) {
+                    try replacePayload(sptmTarget.path, sptmTarget.meta, patched: otaRestore.readData(sptmSource),
+                                       fourcc: "sptm", label: "SPTM")
+                }
+                if let tcSource = manifestSourcePath("StaticTrustCache"),
+                   let tcTarget = try findPrebootRegularFile([
+                       "usr/standalone/firmware/FUD/StaticTrustCache.img4",
+                       "usr/standalone/firmware/StaticTrustCache.img4",
+                       "usr/standalone/firmware/FUD/Ap,StaticTrustCache.img4",
+                       "usr/standalone/firmware/trustcache.img4",
+                   ]) {
+                    try replacePayload(tcTarget.path, tcTarget.meta, patched: otaRestore.readData(tcSource),
+                                       fourcc: "trst", label: "StaticTrustCache")
+                }
+                if let sepSource = manifestSourcePath("SEP"),
+                   let sepTarget = try findPrebootRegularFile([
+                       "usr/standalone/firmware/sep-firmware.img4",
+                       "usr/standalone/firmware/FUD/sep-firmware.img4",
+                       "usr/standalone/firmware/FUD/SEP.img4",
+                   ]) {
+                    try replacePayload(sepTarget.path, sepTarget.meta, patched: otaRestore.readData(sepSource),
+                                       fourcc: "sepi", label: "SEP")
+                }
+                if let dtSource = manifestSourcePath("DeviceTree"),
+                   let dtMeta = try root.status(deviceTree), dtMeta.st_mode & S_IFMT == S_IFREG {
+                    let currentDT = try root.readData(deviceTree)
+                    let updatedDT = try replacePayload(deviceTree, dtMeta, patched: otaRestore.readData(dtSource),
+                                                       fourcc: "dtre", label: "DeviceTree")
+                    otaUnrepairedDeviceTree = updatedDT ?? currentDT
+                }
             }
 
             if wantsPrebootEdits {
@@ -5764,6 +5825,7 @@ struct VPhoneCustomFirmwareInstaller {
                     rewriteIdentity: rewriteIdentity, identity: identity,
                     includeIdentity: includeIdentity, repairGroup: repairGroup, repairsOn: repairsOn,
                     priorGuest: priorGuest, live: &live,
+                    unrepairedBase: otaUnrepairedDeviceTree,
                 )
 
                 // The build-version spoof on the Preboot SystemVersion, its own file

@@ -3,8 +3,17 @@ set -euo pipefail
 
 # Developer coordinator for the durable fw ota phases. Every VM and privileged
 # action uses Launchpad, including its fixed cfw install helper verb.
+target_version=''
+target_build=''
+while (( $# > 0 )); do
+  case "$1" in
+    --version) target_version=${2:?missing --version value}; shift 2 ;;
+    --build) target_build=${2:?missing --build value}; shift 2 ;;
+    *) break ;;
+  esac
+done
 if (( $# < 5 )); then
-  print -u2 'usage: ota-upgrade.zsh VM BUNDLE TARGET-IPSW CLOUDOS-IPSW FULL-OTA [AEA-KEY] [APP-ID ...]'
+  print -u2 'usage: ota-upgrade.zsh [--version VER] [--build BUILD] VM BUNDLE TARGET-IPSW CLOUDOS-IPSW FULL-OTA [AEA-KEY] [APP-ID ...]'
   exit 2
 fi
 vm=$1
@@ -23,6 +32,17 @@ commit_requested=false
 # Keep `phase X || exit $?`: an errexit exit from inside this function does
 # not run the EXIT trap in zsh, so recover would never roll back.
 phase() { "$cli" exec --bundle "$bundle_version" fw ota "$1" "$vm" "${@:2}"; }
+phase_retry() {
+  local tries=$1 delay=$2; shift 2
+  local attempt rc=1
+  for (( attempt=1; attempt<=tries; attempt++ )); do
+    rc=0
+    phase "$@" || rc=$?
+    if (( rc == 0 )); then return 0; fi
+    if (( attempt < tries )); then /bin/sleep "$delay"; fi
+  done
+  return "$rc"
+}
 recover() {
   local code=$?
   trap - EXIT INT TERM
@@ -69,6 +89,8 @@ if (( matches != 1 )); then
 fi
 "$cli" exec --bundle "$bundle_version" fw ota --help >/dev/null
 capture_args=()
+if [[ -n $target_version ]]; then capture_args+=(--version "$target_version"); fi
+if [[ -n $target_build ]]; then capture_args+=(--build "$target_build"); fi
 for app in "${protected_apps[@]}"; do capture_args+=(--app "$app"); done
 phase capture "${capture_args[@]}" || exit $?
 stop_requested=true
@@ -77,7 +99,7 @@ phase checkpoint || exit $?
 checkpointed=true
 phase isolate || exit $?
 "$cli" vm start "$vm" --headless --wait --timeout 600
-phase quiesce || exit $?
+phase_retry 4 2 quiesce || exit $?
 "$cli" vm stop "$vm"
 prepare_args=(--iphone-source "$iphone_source" --cloudos-source "$cloudos_source" --source "$ota_source")
 if [[ -n $ota_key ]]; then prepare_args+=(--key "$ota_key"); fi
@@ -98,7 +120,7 @@ for attempt in {1..60}; do
     commit_requested=true
     phase commit || exit $?
     "$cli" vm start "$vm" --headless --wait --timeout 600
-    phase verify || exit $?
+    phase_retry 4 2 verify || exit $?
     completed=true
     print -u2 'OTA completed. Its pre-upgrade snapshot and host recovery state are retained.'
     exit 0
