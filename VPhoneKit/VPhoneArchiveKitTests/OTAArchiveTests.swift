@@ -4,6 +4,7 @@ import CryptoKit
 import Foundation
 import System
 import Testing
+import Synchronization
 @testable import VPhoneArchiveKit
 import VPhoneCoreKit
 
@@ -294,6 +295,46 @@ struct OTAArchiveTests {
                 try VPhoneOTAArchive.parseHardLinks(Data(bad.utf8))
             }
         }
+    }
+
+    @Test func `OTA extraction only batches new regular files with existing parents`() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let parts: [[Entry]] = [
+            [.directory("S")], [.file("S/small", Data([1]))],
+            [.file("S/large", Data(repeating: 2, count: 131072))],
+            [.file("S/small", Data([3]))], [.file("missing/name", Data())],
+            [.symlink("elsewhere", "/tmp")],
+        ]
+        let urls = try parts.enumerated().map { i, entries in
+            let file = root.appendingPathComponent("chunk-\(i)")
+            try encode(entries, in: root).write(to: file)
+            return file
+        }
+        let plan = try VPhoneOTAArchive.validatePayloadPaths(urls)
+        #expect(plan.map(\.independent) == [false, true, true, false, false, false])
+        #expect(plan.map(\.useLZFSE) == [false, false, true, false, false, false])
+        let order = Mutex([URL]())
+        try VPhoneOTAArchive.extractPayload(plan, parallel: true) { chunk in
+            order.withLock { $0.append(chunk.url) }
+        }
+        let seen = order.withLock { $0 }
+        #expect(seen.first == urls.first)
+        #expect(Set(seen[1...2]) == Set(urls[1...2]))
+        #expect(seen.dropFirst(3) == urls.dropFirst(3))
+        let serial = Mutex([URL]())
+        try VPhoneOTAArchive.extractPayload(plan, parallel: false) { chunk in
+            serial.withLock { $0.append(chunk.url) }
+        }
+        #expect(serial.withLock { $0 } == urls)
+        let failed = Mutex([URL]())
+        #expect(throws: CocoaError.self) {
+            try VPhoneOTAArchive.extractPayload(plan, parallel: true) { chunk in
+                failed.withLock { $0.append(chunk.url) }
+                if chunk.independent { throw CocoaError(.fileReadUnknown) }
+            }
+        }
+        #expect(failed.withLock { $0 }.allSatisfy { urls.prefix(3).contains($0) })
     }
 
     @Test func `payload validation checks external hard links against the whole filesystem`() throws {
