@@ -421,3 +421,52 @@ Key findings validated on hardware:
    upgrading to a newer `(version, build)` and backing up `PatchReceipt.plist`,
    `PatchPreset.plist`, and `restore-info.json` in the OTA journal when external snapshots
    are used.
+
+## Bounded System extraction (2026-12-30)
+
+The full iPhone/iPad installer derives its work list from the same header pass
+that checks the private payload copies. An archive that contains only fresh
+regular leaves with already declared parent directories can share an extraction
+span. A new directory, duplicate, missing parent or link ends the span. An
+unknown or case-insensitive mount runs serially. At most four aa processes
+work in reverse order within a span, each with four codec and writer threads.
+Files in an eligible chunk averaging at least 128 KiB use LZFSE filesystem
+compression. Small-file chunks retain the archive default because forcing
+LZFSE on all files changed the compressed flag on five files in 24C101.
+Chunk numbers and OS versions do not drive these decisions.
+
+The workers drain before a failure can discard the private disk. Ownership
+reconstruction and hard links run after extraction, in order. During the
+link pass only, a bounded cache retains confined directory descriptors.
+The source is still opened and the destination inode still checked per link.
+
+### Isolated clone measurement
+
+The test host ran Launchpad 3.4.2. Its local 3.4.605 test bundle used
+fleet/3.4 at b7608a75 with the 27.3.1 coordinator and display fixes from
+feat/ota-27-3-1 at fe9c9c7d plus the extraction changes. This measurement
+does not expand the target list of a branch without those coordinator changes.
+
+An iPad16,1 stopped checkpoint (9 vCPUs, 8 GiB RAM, 64 GB disk) went from
+27.0.1 / 24A446 to 27.3.1 / 24C101 and cloudOS 26.4 to 27.2. Only the
+clone was started for the test and its network was disabled before capture.
+The source files were local. The coordinator retried transient guest
+connection errors, waited for real migration, repeated complete after a
+cold start and verified after commit. The saved network mode was off.
+
+| Interval | Wall seconds |
+| --- | ---: |
+| Capture through final source stop | 25.7 |
+| Firmware preparation and staging | 46.5 |
+| CFW install | 290.9 |
+| First target start through first successful complete | 74.4 |
+| Cold verification, commit, restart and verify | 56.0 |
+| Capture through verify | 493.5 |
+
+Within CFW install, private validation and clearing the old tree took 89.9 s,
+and extracting 36 chunks took 128.6 s. The installer reported parallel mode
+and 30 LZFSE chunks and created 19,857 hard links. DataMigrator recorded
+success for 24C101. A fresh 23-byte Data marker matched after commit, and
+both protected apps passed container mapping and foreground launch checks.
+This is a single run without a simultaneous control. It does not measure
+downloads, remote storage or application network behavior.
