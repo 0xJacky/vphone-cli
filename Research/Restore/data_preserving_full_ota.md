@@ -470,3 +470,31 @@ success for 24C101. A fresh 23-byte Data marker matched after commit, and
 both protected apps passed container mapping and foreground launch checks.
 This is a single run without a simultaneous control. It does not measure
 downloads, remote storage or application network behavior.
+
+## Overlapped, externally checkpointed OTA staging
+
+The host coordinator can advertise its stopped, disposable staging directory to
+a compatible installer by placing a VPHONE-OTA-RANGE-1 descriptor in Disk.img.
+This is a non-bootable staging record, never a partial image presented as a
+complete disk. The following lines are the byte length, operation identifier
+and external snapshot name, each terminated by LF. The journal must name the
+same machine, operation and external checkpoint and still be isolated, in
+preparing for staging and prepared for installation. The standard local path
+still requires its normal snapshot and private disk clone.
+
+The coordinator owns OTABase.img, OTAReady and OTARequests. It fills the base
+under a single promotion, publishing a byte equal to 1 per completed 1 MiB
+block in OTAReady. It sets the last byte only after consuming the exact disk
+length and syncing the file. A missing range is requested by creating a
+directory named for the block. A missing block never reads as zeros. The
+source must verify each priority block against the sequential transfer.
+
+Only the privileged installer creates the random loopback URL. It serves ranges
+from pinned descriptors, checks every consumed block against the completed
+image, and confines writes to a private DiskImages shadow. Disk and state are
+not republished as a bootable local machine. After clean ejection the external
+coordinator uses OTABase.img with OTA.shadow as the merged target. It must
+check the full original under its volume lease before writing and compare the
+entire flushed result with an independent target digest. A missing reader,
+inconsistent baseline or incomplete shadow fails the operation. Never fall
+back to writing OTABase.img alone after a shadow install.

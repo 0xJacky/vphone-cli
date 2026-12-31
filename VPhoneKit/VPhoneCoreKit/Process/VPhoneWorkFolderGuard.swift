@@ -389,7 +389,7 @@ extension VPhoneWorkFolderGuard {
         let before: [String]
 
         init(_ url: URL, attached images: [AttachedImage]) {
-            let paths = Set([url.path, resolved(url.path) ?? url.path])
+            let paths = url.isFileURL ? Set([url.path, resolved(url.path) ?? url.path]) : Set([url.absoluteString])
             self.paths = paths
             before = images.filter { paths.contains($0.path) }.map(\.disk)
         }

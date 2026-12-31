@@ -354,6 +354,7 @@ struct VPhoneCustomFirmwareInstaller {
         let otaUserland = (device.usesTVOS || isOTAUpdate) && hasOTAUserland
             ? try bundleDirectory.directory(VPhoneOTAArchive.userlandDirectoryName)
             : nil
+        let demand = isOTAUpdate ? try VPhoneOTARangeDisk.staged(in: bundleDirectory, disk: disk, phase: .prepared) : nil
         if isOTAUpdate {
             guard let otaUserland, let restore, let plan else {
                 throw ValidationError("A full OTA update needs staged userland and a target firmware plan.")
@@ -362,6 +363,8 @@ struct VPhoneCustomFirmwareInstaller {
             // System, kernel and TXM are published together on the same private
             // clone. Never require a separately bootable half-updated disk.
             receiptKernel = plan.placedPatches
+        }
+        if isOTAUpdate, demand == nil {
             let snapshots = try bundleDirectory.directory(VPhoneMachineSnapshots.directoryName)
             let saved = try snapshots.entries().contains { name in
                 guard (try? snapshots.isDirectory(name)) == true,
@@ -491,8 +494,21 @@ struct VPhoneCustomFirmwareInstaller {
             clearRecordedInstall(invokingUser: invokingUser)
         }
 
-        let attached = try VPhoneWorkFolderGuard.shared.attaching(image) {
-            try tool("/usr/sbin/diskutil", ["image", "attach", "-noMount", image.path])
+        // A streaming descriptor cannot be booted. The only output in
+        // this mode is a private shadow for the stopped storage coordinator.
+        let server = try demand.map { descriptor in
+            guard isPrivileged, callerUID != nil else {
+                throw ValidationError("A streamed OTA requires the fleet installer.")
+            }
+            return try VPhoneOTARangeServer(descriptor, directory: bundleDirectory, owner: disk.owner)
+        }
+        defer { server?.stop() }
+        let attached = try VPhoneWorkFolderGuard.shared.attaching(server?.url ?? image) {
+            if let server {
+                return try tool("/usr/sbin/diskutil", ["image", "attach", "-noMount", server.url.absoluteString,
+                                                      "--shadow", work.file("OTA.shadow").path])
+            }
+            return try tool("/usr/sbin/diskutil", ["image", "attach", "-noMount", image.path])
         }
         // `diskutil image attach` prints the image's own disk and, on macOS 27, the APFS
         // container it synthesizes over it before that disk, so its first line is
@@ -850,7 +866,12 @@ struct VPhoneCustomFirmwareInstaller {
                 try renameSnapshot(in: bundleDirectory, verified: disk, label: image)
             }
         }
-        if cloned {
+        if let server {
+            try server.finish(in: bundleDirectory)
+            try work.directory.setOwner("OTA.shadow", uid: disk.owner, gid: disk.group)
+            try work.directory.setMode("OTA.shadow", 0o600)
+            try work.directory.rename("OTA.shadow", to: "OTA.shadow", in: bundleDirectory)
+        } else if cloned {
             // Hand the clone back with the original's owner and mode, then
             // swap it in by rename through the pinned bundle descriptor.
             if isPrivileged {

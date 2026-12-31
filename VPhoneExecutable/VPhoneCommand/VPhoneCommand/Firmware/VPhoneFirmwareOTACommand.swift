@@ -19,6 +19,7 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
         complete (running). rollback requires a stopped machine and restores
         disk/SEP/NVRAM plus host configuration. A journal and one APFS snapshot
         are retained. Memory and network settings are preserved.
+        External snapshot staging supports VPHONE-OTA-RANGE-1.
         """
     )
 
