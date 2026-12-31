@@ -9,9 +9,9 @@
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>3.5.105</string>
+	<string>3.5.106</string>
 	<key>CFBundleVersion</key>
-	<string>96</string>
+	<string>97</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Shares this Mac's camera with the virtual iPhone while System Camera streaming is enabled.</string>
 	<key>NSCameraUseContinuityCameraDeviceType</key>
