@@ -117,6 +117,65 @@ struct VPhoneOTARangeDiskTests {
         }
     }
 
+    private func connectToServer(_ server: VPhoneOTARangeServer) throws -> FileHandle {
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = UInt16(try #require(server.url.port)).bigEndian
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw POSIXError(.EMFILE) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var one: Int32 = 1
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, 4)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let length = socklen_t(address.sin_len)
+        let result = withUnsafePointer(to: &address) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, length) }
+        }
+        guard result == 0 else { throw POSIXError(.ECONNREFUSED) }
+        return handle
+    }
+
+    @Test func `a burst of range clients queues instead of resetting connections`() throws {
+        let (root, dir, disk) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try VPhoneOTARangeServer(disk, directory: dir, owner: getuid())
+        defer { server.stop() }
+        // Hold every socket open before sending any request. Exceed the
+        // worker limit to exercise listener suspension and resumption too.
+        let sockets = try (0 ..< 72).map { _ in try connectToServer(server) }
+        let request = "GET \(server.url.path) HTTP/1.1\r\nRange: bytes=0-0\r\nConnection: close\r\n\r\n"
+        for socket in sockets {
+            try socket.write(contentsOf: Data(request.utf8))
+        }
+        for socket in sockets {
+            let reply = try #require(try socket.readToEnd())
+            #expect(reply.starts(with: "HTTP/1.1 206".utf8))
+            #expect(reply.last == 0x42)
+        }
+        try server.finish(in: dir)
+    }
+
+    @Test func `pipelined requests retain their own headers and response boundaries`() throws {
+        let (root, dir, disk) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try VPhoneOTARangeServer(disk, directory: dir, owner: getuid())
+        defer { server.stop() }
+        let client = try connectToServer(server)
+        let get = "GET \(server.url.path) HTTP/1.1\r\nRange: bytes="
+        let requests = get + "0-0\r\n\r\n" + get + "-1\r\nConnection: close\r\n\r\n"
+        try client.write(contentsOf: Data(requests.utf8))
+        let reply = String(decoding: try #require(try client.readToEnd()), as: UTF8.self)
+        #expect(reply.components(separatedBy: "HTTP/1.1 206").count == 3)
+        #expect(reply.contains("Content-Range: bytes 0-0/1049088"))
+        #expect(reply.contains("\r\n\r\nBHTTP/1.1 206"))
+        #expect(reply.contains("Content-Range: bytes 1049087-1049087/1049088"))
+        #expect(reply.hasSuffix("\r\n\r\n9"))
+        try server.finish(in: dir)
+    }
+
     @Test func `an unavailable block is requested and served only after publication`() async throws {
         let (root, dir, disk) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

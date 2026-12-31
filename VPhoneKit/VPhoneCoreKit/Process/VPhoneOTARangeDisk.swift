@@ -63,7 +63,8 @@ public final class VPhoneOTARangeServer: @unchecked Sendable {
     private var reads = 0
     private var bytes = 0
     private var misses = 0
-    private let slots = DispatchSemaphore(value: 12)
+    private static let connectionLimit = 64
+    private var clients = Set<Int32>()
     public let url: URL
 
     public init(_ disk: VPhoneOTARangeDisk, directory: VPhoneConfinedDirectory, owner: uid_t) throws {
@@ -73,7 +74,7 @@ public final class VPhoneOTARangeServer: @unchecked Sendable {
         requests = try directory.directory("OTARequests")
         let bad = VPhoneOTAUpdate.Failure("Could not open OTA range source.")
         guard base.size == size, ready.size == (size + Self.block - 1) / Self.block + 1,
-              try requests.metadata().st_uid == owner else { throw bad }
+              try requests.metadata().st_uid == owner, try !directory.exists("OTA.shadow") else { throw bad }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw bad }
         var address = sockaddr_in()
@@ -83,12 +84,15 @@ public final class VPhoneOTARangeServer: @unchecked Sendable {
         var len = socklen_t(address.sin_len)
         let ok = withUnsafeMutablePointer(to: &address) { p in
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, len) == 0 && listen(fd, 16) == 0 && getsockname(fd, $0, &len) == 0
+                Darwin.bind(fd, $0, len) == 0 && listen(fd, 128) == 0 && getsockname(fd, $0, &len) == 0
             }
         }
         guard ok, fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
               let endpoint = URL(string: "http://127.0.0.1:\(UInt16(bigEndian: address.sin_port))/\(token)/Disk.img")
-        else { Darwin.close(fd); throw bad }
+        else {
+            Darwin.close(fd)
+            throw bad
+        }
         url = endpoint
         listener = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue(label: "VPhone.OTA.listener"))
         listener.setCancelHandler { Darwin.close(fd) }
@@ -96,17 +100,36 @@ public final class VPhoneOTARangeServer: @unchecked Sendable {
             guard let self else { return }
             let client = accept(fd, nil, nil)
             guard client >= 0 else { return }
-            guard slots.wait(timeout: .now()) == .success else { Darwin.close(client); return }
-            DispatchQueue.global(qos: .userInitiated).async {
-                defer { Darwin.close(client); self.slots.signal() }
-                self.serve(client)
+            // DiskImages treats a reset as a disk I/O failure. Leave excess
+            // connections in the listen backlog until a worker is available.
+            let started = lock.withLock {
+                guard !closed else { return false }
+                clients.insert(client)
+                if clients.count == Self.connectionLimit { listener.suspend() }
+                return true
+            }
+            guard started else { Darwin.close(client); return }
+            // A persistent connection may block in recv for minutes. Do not
+            // consume the shared GCD pool needed by extraction and cleanup.
+            Thread.detachNewThread { [self] in
+                defer {
+                    lock.withLock {
+                        if clients.count == Self.connectionLimit { listener.resume() }
+                        clients.remove(client)
+                    }
+                    Darwin.close(client)
+                }
+                serve(client)
             }
         }
         listener.resume()
     }
 
     public func stop() {
-        lock.withLock { closed = true }
+        lock.withLock {
+            closed = true
+            for client in clients { _ = shutdown(client, SHUT_RDWR) }
+        }
         listener.cancel()
     }
 
@@ -209,7 +232,8 @@ public final class VPhoneOTARangeServer: @unchecked Sendable {
 
     private func serve(_ fd: Int32) {
         var one: Int32 = 1
-        var timeout = timeval(tv_sec: 15, tv_usec: 0)
+        // The disk may be idle during payload validation and long patch passes.
+        var timeout = timeval(tv_sec: 120, tv_usec: 0)
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         _ = fcntl(fd, F_SETFL, 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, 4)
@@ -222,6 +246,7 @@ public final class VPhoneOTARangeServer: @unchecked Sendable {
                 var written = 0
                 while written < buf.count {
                     let n = Darwin.send(fd, buf.baseAddress!.advanced(by: written), buf.count - written, 0)
+                    if n < 0, errno == EINTR { continue }
                     guard n > 0 else { return false }
                     written += n
                 }
@@ -229,36 +254,52 @@ public final class VPhoneOTARangeServer: @unchecked Sendable {
             }
         }
         var buf = [UInt8](repeating: 0, count: 8192)
+        let separator = Data([13, 10, 13, 10])
+        var pending = Data()
         while !lock.withLock({ closed }) {
-            var n = 0
-            repeat {
-                let k = buf.withUnsafeMutableBytes { Darwin.recv(fd, $0.baseAddress!.advanced(by: n), $0.count - n, 0) }
-                guard k > 0 else { return }
-                n += k
-            } while n < buf.count && !buf.prefix(n).suffix(4).elementsEqual([13,10,13,10])
-            let lines = String(decoding: buf.prefix(n), as: UTF8.self).components(separatedBy: "\r\n")
+            // A read may contain a partial header or several pipelined
+            // requests. Consume exactly one header and retain the remainder.
+            while pending.range(of: separator) == nil {
+                let room = buf.count - pending.count
+                guard room > 0 else { return }
+                let n = Darwin.recv(fd, &buf, room, 0)
+                if n < 0, errno == EINTR { continue }
+                guard n > 0 else { return }
+                pending.append(contentsOf: buf.prefix(n))
+            }
+            guard let boundary = pending.range(of: separator) else { return }
+            let lines = String(decoding: pending[..<boundary.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+            pending.removeSubrange(..<boundary.upperBound)
             let words = lines[0].split(separator: " ")
             guard words.count == 3, words[1] == url.path, words[0] == "GET" || words[0] == "HEAD" else { return }
             let head = words[0] == "HEAD"
-            let field = lines.first { $0.lowercased().hasPrefix("range:") }
-            let interval = field.flatMap { Self.interval(String($0.dropFirst(6)).trimmingCharacters(in: .whitespaces), size: size) }
+            let close = lines.contains { $0.lowercased() == "connection: close" }
+                || lock.withLock { clients.count >= 48 }
+            let ranges = lines.filter { $0.lowercased().hasPrefix("range:") }
+            guard ranges.count <= 1 else { return }
+            let interval = ranges.first.flatMap { Self.interval(String($0.dropFirst(6)).trimmingCharacters(in: .whitespaces), size: size) }
             guard head || interval != nil else { return }
             let span = interval ?? 0..<size
             var response = "HTTP/1.1 " + (head ? "200 OK" : "206 Partial Content") + "\r\n"
             response += "Accept-Ranges: bytes\r\nContent-Type: application/octet-stream\r\nETag: \"\(token)\"\r\nContent-Length: \(span.count)\r\n"
             if !head { response += "Content-Range: bytes \(span.lowerBound)-\(span.upperBound - 1)/\(size)\r\n" }
-            guard sendBytes(Data((response+"\r\n").utf8)) else { return }
-            if head { continue }
+            if close { response += "Connection: close\r\n" }
+            guard sendBytes(Data((response + "\r\n").utf8)) else { return }
+            if head {
+                if close { return }
+                continue
+            }
             do {
                 var offset = span.lowerBound
                 while offset < span.upperBound {
                     let data = try blockData(offset / Self.block)
                     let first = offset % Self.block
-                    let count = min(data.count-first, span.upperBound-offset)
-                    guard sendBytes(data.subdata(in: first..<(first+count))) else { return }
+                    let count = min(data.count - first, span.upperBound - offset)
+                    guard sendBytes(data.subdata(in: first ..< (first + count))) else { return }
                     offset += count
                 }
                 lock.withLock { reads += 1; bytes += span.count }
+                if close { return }
             } catch {
                 lock.withLock { failed = true }
                 return
